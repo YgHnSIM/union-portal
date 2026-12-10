@@ -212,6 +212,49 @@
       }
     },
     {
+      "id": "statement:성명서_20261210",
+      "category": "statement",
+      "route": "archive/statement/성명서_20261210.html",
+      "title": "현장 기간제 배제한 공무직 채용을 강력히 규탄한다",
+      "summary": "안양물류사업소 4명, 부평물류사업소 0명이라는 공무직(발착) 신규 채용 서류전형 결과를 규탄하고, 형식적 서류전형 기준 전면 재검토, 기간제법 제5조에 따른 현장 기간제 우선 고용 대책 마련, 초단기 쪼개기 계약 중단을 촉구하는 노동조합 성명서입니다.",
+      "dates": {
+        "publishedOn": "2026-12-10",
+        "modifiedOn": "2026-12-10",
+        "reviewedOn": "2026-12-10",
+        "eventOn": "2026-12-10"
+      },
+      "workflow": {
+        "status": "final",
+        "visibility": "public"
+      },
+      "topicIds": [
+        "employment-stability",
+        "staffing",
+        "labor-intensity"
+      ],
+      "evidence": {
+        "count": 1,
+        "note": "노동조합 공식 성명서",
+        "noteVisibility": "public",
+        "sourceIds": [],
+        "complete": false
+      },
+      "relatedDocumentIds": [
+        "statement:성명서_20261124",
+        "statement:연차휴가_금지조치_규탄_성명서",
+        "mom:202611"
+      ],
+      "displayOrder": 10,
+      "presentation": {
+        "print": {
+          "titleLines": [
+            "현장 기간제 배제한",
+            "공무직 채용을 강력히 규탄한다"
+          ]
+        }
+      }
+    },
+    {
       "id": "newsletter:202610_대법원_연차휴가_현장소식지",
       "category": "newsletter",
       "route": "archive/newsletter/202610_대법원_연차휴가_현장소식지.html",
