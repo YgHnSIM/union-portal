@@ -1,0 +1,562 @@
+{
+  "$schema": "https://yghnsim.github.io/union-portal/schema/branch-settlements.schema.json",
+  "schemaVersion": 1,
+  "settlements": [
+    {
+      "id": "BP-2022",
+      "unitCode": "BP",
+      "year": 2022,
+      "title": "물류노조 부평지부 2022년 결산",
+      "period": {
+        "from": "2022-01-01",
+        "to": "2022-12-31"
+      },
+      "visibility": "public",
+      "sourceFormat": "annual_summary_pdf",
+      "sourceNote": "부평지부 2022년 연차 결산서 PDF 원본(거래 단위 통합원장 도입 이전 요약본)에서 전기 작성",
+      "reportedTotals": {
+        "revenue": 3497841,
+        "expenditure": 2961520
+      },
+      "income": {
+        "carryOver": {
+          "amount": 3501,
+          "reportedLabel": "통장이월(2022.12.27.)",
+          "note": "원문 날짜 표기 '2022.12.27.'은 직전 연도말(2021년 말) 이월 기준일의 오기로 보임"
+        },
+        "grantsMonthly": [
+          { "month": 3, "amount": 216000 },
+          { "month": 4, "amount": 264000 },
+          { "month": 5, "amount": 280000 },
+          { "month": 6, "amount": 280000 },
+          { "month": 7, "amount": 240000 },
+          { "month": 8, "amount": 232000 },
+          { "month": 9, "amount": 232000 },
+          { "month": 10, "amount": 240000 }
+        ],
+        "donations": {
+          "amount": 1505000,
+          "note": "기부금 & 찬조금"
+        },
+        "interestAndOther": {
+          "amount": 5340,
+          "note": "결산이자 및 기타"
+        }
+      },
+      "expenses": [
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "간담 및 차담회",
+          "amount": 869820,
+          "note": "",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "조직확대·현장활동",
+            "mok": "지부 현장간담회·방문",
+            "confidence": "approximate",
+            "mappingNote": "현장 간담·차담회 합산액으로 일부 운영 회의비가 혼재되었을 수 있음"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "조직강화비",
+          "amount": 678000,
+          "note": "부평지부 총회-식사 경회루",
+          "mappedCoa": {
+            "gwan": "운영비",
+            "hang": "총회·의결기구",
+            "mok": "정기 대의원대회",
+            "confidence": "approximate",
+            "mappingNote": "현행 표준 계정에 지부총회 세목이 없어 총회·의결기구 항목으로 참고 대응"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "대외기부 및 찬조금",
+          "amount": 240000,
+          "note": "찬조금",
+          "doubleCountRisk": true,
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "대외연대·찬조",
+            "mok": "타노조·상급단체 찬조",
+            "confidence": "mixed",
+            "mappingNote": "본조 또는 타노조 찬조 구분이 원문에 기재되지 않아 통합 합산 시 주의 필요"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "소통기간행사",
+          "amount": 126000,
+          "note": "진(소컵)라면 (6개입)",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "조직확대·현장활동",
+            "mok": "지부 현장간담회·방문",
+            "confidence": "approximate",
+            "mappingNote": "현장 소통기간 조합원 간식 배부 활동"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "추석 선물",
+          "amount": 686000,
+          "note": "상품권구입",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "명절선물",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "복날",
+          "amount": 221700,
+          "note": "복-버거킹버거&콜라",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "퇴직자송별물품",
+          "amount": 140000,
+          "note": "꽃다발 및 화분",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "경조·예우",
+            "mok": "퇴직자 예우",
+            "confidence": "exact"
+          }
+        }
+      ],
+      "reconciliationNotes": [
+        {
+          "scope": "period_note",
+          "status": "explained",
+          "summary": "2022년은 본조 통합원장 개시(2023-01) 이전 기간이므로 본조 원장 교차대조 대상에서 제외됩니다. 11~12월 교부금은 공란이며 일부 이월분이 2023년 1월 교부금에 반영되어 있습니다."
+        },
+        {
+          "scope": "typo_note",
+          "status": "explained",
+          "summary": "원문 통장이월 표기 '통장이월(2022.12.27.)'은 2022년 기초잔액(3,501원)이므로 전기말(2021년 말) 날짜의 오기로 보입니다."
+        }
+      ]
+    },
+    {
+      "id": "BP-2023",
+      "unitCode": "BP",
+      "year": 2023,
+      "title": "물류노조 부평지부 2023년 결산",
+      "period": {
+        "from": "2023-01-01",
+        "to": "2023-12-31"
+      },
+      "visibility": "public",
+      "sourceFormat": "annual_summary_pdf",
+      "sourceNote": "부평지부 2023년 연차 결산서 PDF 원본(거래 단위 통합원장 도입 이전 요약본)에서 전기 작성",
+      "reportedTotals": {
+        "revenue": 4050091,
+        "expenditure": 3377100
+      },
+      "income": {
+        "carryOver": {
+          "amount": 536321,
+          "reportedLabel": "통장이월(2022.12.27.)",
+          "note": "2022년 결산 기말잔액(536,321원)과 1원 단위까지 일치"
+        },
+        "grantsMonthly": [
+          { "month": 1, "amount": 232000 },
+          { "month": 1, "amount": 116000, "note": "22.11월 교부금50%", "attrYm": "2022-11" },
+          { "month": 2, "amount": 216000 },
+          { "month": 3, "amount": 224000 },
+          { "month": 4, "amount": 224000 },
+          { "month": 5, "amount": 216000 },
+          { "month": 6, "amount": 208000 },
+          { "month": 7, "amount": 200000 },
+          { "month": 8, "amount": 224000 },
+          { "month": 9, "amount": 224000 },
+          { "month": 10, "amount": 224000 },
+          { "month": 11, "amount": 224000 },
+          { "month": 12, "amount": 224000 }
+        ],
+        "donations": {
+          "amount": 750500,
+          "note": "기부금 & 찬조금"
+        },
+        "interestAndOther": {
+          "amount": 7270,
+          "note": "결산이자 및 기타"
+        }
+      },
+      "expenses": [
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "간담 및 차담회",
+          "amount": 521800,
+          "note": "",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "조직확대·현장활동",
+            "mok": "지부 현장간담회·방문",
+            "confidence": "approximate",
+            "mappingNote": "현장 간담·차담회 합산액으로 일부 운영 회의비가 혼재되었을 수 있음"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "조직강화비",
+          "amount": 33000,
+          "note": "격려음료",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "조직확대·현장활동",
+            "mok": "지부 현장간담회·방문",
+            "confidence": "approximate",
+            "mappingNote": "현장 격려음료 지출"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "대외기부 및 찬조금",
+          "amount": 700000,
+          "note": "찬조금",
+          "doubleCountRisk": true,
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "대외연대·찬조",
+            "mok": "타노조·상급단체 찬조",
+            "confidence": "mixed",
+            "mappingNote": "본조 원장 2023-05-29 '지부 찬조(워크샵 기부금-부평물)' 600,000원이 포함되었을 가능성이 있어 통합 합산 시 이중계산 주의"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "경조사비",
+          "amount": 140000,
+          "note": "조의금 추합",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "경조·예우",
+            "mok": "조합원·임원 경조사",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "신년활력충전",
+          "amount": 40000,
+          "note": "비타음료",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "워크샵지원",
+          "amount": 79500,
+          "note": "음료 및 차량지원",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "교육·워크샵",
+            "mok": "임원·조합원 워크샵",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "소통기간행사",
+          "amount": 294000,
+          "note": "이디야 모바일쿠폰-만원",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "조직확대·현장활동",
+            "mok": "지부 현장간담회·방문",
+            "confidence": "approximate",
+            "mappingNote": "현장 소통기간 모바일쿠폰 배부 활동"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "복날",
+          "amount": 295000,
+          "note": "초복-싸이버거&콜라",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "송년회",
+          "amount": 301000,
+          "note": "명륜진사갈비-부평아이즈빌점",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "approximate",
+            "mappingNote": "지부 자체 송년 단합 행사"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "퇴직자송별모임",
+          "amount": 972800,
+          "note": "상,하반기 퇴직자4분",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "경조·예우",
+            "mok": "퇴직자 예우",
+            "confidence": "exact"
+          }
+        }
+      ],
+      "reconciliationNotes": [
+        {
+          "month": 2,
+          "scope": "grant_diff",
+          "status": "unverified",
+          "summary": "본조 원장 2023-02 보고월(실지급 2023-03-01) 전출액은 332,000원('12월교부금 50%포함')이나 부평지부 2월 교부금 기재액은 216,000원으로 116,000원 차이가 있습니다. 2024년 기초이월(672,991원)과 결산 잔액이 일치하므로, 해당 116,000원이 기부금·찬조금 등 타 항목에 합산되었거나 별도 정산되었는지 통장 원장 확인이 필요합니다."
+        },
+        {
+          "scope": "double_count",
+          "status": "explained",
+          "summary": "부평지부 '대외기부 및 찬조금'(700,000원)에는 본조 원장 2023-05-29 '지부 찬조'(워크샵 기부금-부평물 600,000원)가 포함되어 있을 가능성이 높아 본조·지부 단순 합산 대상에서 제외합니다."
+        }
+      ]
+    },
+    {
+      "id": "BP-2024",
+      "unitCode": "BP",
+      "year": 2024,
+      "title": "물류노조 부평지부 2024년 결산",
+      "period": {
+        "from": "2024-01-01",
+        "to": "2024-12-31"
+      },
+      "visibility": "public",
+      "sourceFormat": "annual_summary_pdf",
+      "sourceNote": "부평지부 2024년 연차 결산서 PDF 원본(거래 단위 통합원장 도입 이전 요약본)에서 전기 작성",
+      "reportedTotals": {
+        "revenue": 4085931,
+        "expenditure": 3372940
+      },
+      "income": {
+        "carryOver": {
+          "amount": 672991,
+          "reportedLabel": "통장이월(2023.12.27.)",
+          "note": "2023년 결산 기말잔액(672,991원)과 1원 단위까지 일치"
+        },
+        "grantsMonthly": [
+          { "month": 1, "amount": 224000 },
+          { "month": 2, "amount": 216000 },
+          { "month": 3, "amount": 248000 },
+          { "month": 4, "amount": 264000 },
+          { "month": 5, "amount": 272000 },
+          { "month": 6, "amount": 264000 },
+          { "month": 7, "amount": 240000 },
+          { "month": 8, "amount": 240000 },
+          { "month": 9, "amount": 232000 },
+          { "month": 10, "amount": 232000 },
+          { "month": 11, "amount": 240000 },
+          { "month": 12, "amount": 208000 }
+        ],
+        "donations": {
+          "amount": 515000,
+          "note": "기부금 & 찬조금"
+        },
+        "interestAndOther": {
+          "amount": 17940,
+          "note": "결산이자 및 기타"
+        }
+      },
+      "expenses": [
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "간담 및 차담회",
+          "amount": 996300,
+          "note": "",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "조직확대·현장활동",
+            "mok": "지부 현장간담회·방문",
+            "confidence": "approximate",
+            "mappingNote": "현장 간담·차담회 합산액으로 일부 운영 회의비가 혼재되었을 수 있음"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "조직강화비-커피 및 종이컵구입",
+          "amount": 313640,
+          "note": "",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "조직확대·현장활동",
+            "mok": "지부 현장간담회·방문",
+            "confidence": "approximate",
+            "mappingNote": "지부 현장 다과·비품 소모품 구입"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "대외기부 및 찬조금",
+          "amount": 100000,
+          "note": "송년회 찬조금",
+          "doubleCountRisk": true,
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "대외연대·찬조",
+            "mok": "타노조·상급단체 찬조",
+            "confidence": "mixed",
+            "mappingNote": "본조 원장 2024-12-06 '안물·부평물·개인 합산 찬조'와 연계 가능성이 있어 통합 합산 시 이중계산 주의"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "경조사비",
+          "amount": 10000,
+          "note": "조의금 추합",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "경조·예우",
+            "mok": "조합원·임원 경조사",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "활동비",
+          "legacyItem": "교통비",
+          "amount": 30000,
+          "note": "근무복현장검수",
+          "mappedCoa": {
+            "gwan": "교섭·투쟁·권익비",
+            "hang": "법률·노동안전",
+            "mok": "노동안전·현장점검",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "신년활력충전",
+          "amount": 40000,
+          "note": "비타음료",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "소통기간행사",
+          "amount": 120000,
+          "note": "진(소컵)라면 (6개입)",
+          "mappedCoa": {
+            "gwan": "조직·교육비",
+            "hang": "조직확대·현장활동",
+            "mok": "지부 현장간담회·방문",
+            "confidence": "approximate",
+            "mappingNote": "현장 소통기간 조합원 간식 배부 활동"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "복날",
+          "amount": 350000,
+          "note": "중복-수박컵",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "복날",
+          "amount": 224000,
+          "note": "말복-샌드위치, 캔콜라, 캔커피",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "exact"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "송년회",
+          "amount": 788000,
+          "note": "직화구이 쌈밥",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "approximate",
+            "mappingNote": "지부 자체 송년 단합 행사"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "송년회",
+          "amount": 99000,
+          "note": "이벤트 선물",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "approximate"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "송년회",
+          "amount": 7500,
+          "note": "현수막",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "명절·기념일",
+            "mok": "복날·계절 이벤트",
+            "confidence": "approximate"
+          }
+        },
+        {
+          "legacyGroup": "행사비",
+          "legacyItem": "퇴직자송별모임",
+          "amount": 294500,
+          "note": "명륜진사갈비-부평시장점",
+          "mappedCoa": {
+            "gwan": "조합원복지·연대비",
+            "hang": "경조·예우",
+            "mok": "퇴직자 예우",
+            "confidence": "exact"
+          }
+        }
+      ],
+      "reconciliationNotes": [
+        {
+          "month": 1,
+          "scope": "grant_diff",
+          "status": "unverified",
+          "summary": "본조 원장 2024-01 보고월(2024-01-25) 전출액은 216,000원이나 부평지부 1월 교부금 기재액은 224,000원으로 +8,000원(1인분 상당) 차이가 있습니다. 나머지 2~12월(11개월)은 1원 단위까지 일치하며, 1월 차액은 통장 입금 내역 대조 확인이 필요합니다."
+        },
+        {
+          "scope": "double_count",
+          "status": "explained",
+          "summary": "부평지부 '대외기부 및 찬조금'(100,000원, 송년회 찬조금)은 본조 원장 2024-12-06 '안물·부평물·개인 합산 찬조'(300,000원)와 연계 가능성이 있어 단순 합산 대상에서 제외합니다."
+        }
+      ]
+    }
+  ]
+}

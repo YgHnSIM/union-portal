@@ -1,15 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  type BranchSettlement,
+  validateBranchSettlementSchema,
+  validateBranchSettlements,
+} from '../domain/branch-settlement.js';
+import {
   buildContentGraphFromSnapshot,
   type ContentGraph,
   ContentGraphValidationError,
   type ContentSchemaBundle,
 } from '../domain/content-graph.js';
+import type { Account, Unit } from '../domain/types.js';
 
 export interface ContentSource {
   validate(): { success: boolean; data?: ContentGraph; errors: string[] };
   load(): ContentGraph;
+  loadBranchSettlements(units: Unit[], accounts: Account[]): BranchSettlement[];
 }
 
 function readText(filePath: string): string {
@@ -133,6 +140,76 @@ export class FileSystemContentSource implements ContentSource {
     }
     return result.data;
   }
+
+  validateBranchSettlements(
+    units: Unit[],
+    accounts: Account[],
+  ): { success: boolean; data: BranchSettlement[]; errors: string[] } {
+    const dataPath = path.join(this.absRoot, '_source', 'accounting', 'branch-settlements.json');
+    if (!fs.existsSync(dataPath)) {
+      return { success: true, data: [], errors: [] };
+    }
+    const schemaPath = path.join(
+      this.absRoot,
+      '_source',
+      'schemas',
+      'branch-settlements.schema.json',
+    );
+    if (!fs.existsSync(schemaPath)) {
+      return {
+        success: false,
+        data: [],
+        errors: ['_source/schemas/branch-settlements.schema.json: file is missing'],
+      };
+    }
+
+    let raw: unknown;
+    let schema: Record<string, unknown>;
+    try {
+      raw = JSON.parse(readText(dataPath));
+      schema = JSON.parse(readText(schemaPath)) as Record<string, unknown>;
+    } catch (err) {
+      return {
+        success: false,
+        data: [],
+        errors: [`_source/accounting/branch-settlements.json: invalid JSON (${(err as Error).message})`],
+      };
+    }
+
+    const schemaResult = validateBranchSettlementSchema(raw, schema);
+    if (!schemaResult.valid || !schemaResult.data) {
+      return {
+        success: false,
+        data: [],
+        errors: schemaResult.errors.map(
+          (e) => `_source/accounting/branch-settlements.json ${e}`,
+        ),
+      };
+    }
+
+    const math = validateBranchSettlements(schemaResult.data.settlements, units, accounts);
+    if (math.errors.length > 0) {
+      return {
+        success: false,
+        data: [],
+        errors: math.errors,
+      };
+    }
+
+    return {
+      success: true,
+      data: schemaResult.data.settlements,
+      errors: [],
+    };
+  }
+
+  loadBranchSettlements(units: Unit[], accounts: Account[]): BranchSettlement[] {
+    const result = this.validateBranchSettlements(units, accounts);
+    if (!result.success) {
+      throw new Error(`지부 연차 결산서 검증 실패: ${result.errors.join('; ')}`);
+    }
+    return result.data;
+  }
 }
 
 export function validateSourceTree(projectRoot: string): {
@@ -145,4 +222,12 @@ export function validateSourceTree(projectRoot: string): {
 
 export function loadContentGraph(projectRoot: string): ContentGraph {
   return new FileSystemContentSource(projectRoot).load();
+}
+
+export function loadBranchSettlements(
+  projectRoot: string,
+  units: Unit[],
+  accounts: Account[],
+): BranchSettlement[] {
+  return new FileSystemContentSource(projectRoot).loadBranchSettlements(units, accounts);
 }

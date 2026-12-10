@@ -10,7 +10,10 @@ import {
   type PublicOfficialsJson,
 } from '../domain/public-projection.js';
 import type { DocumentRecordV3, Unit } from '../domain/types.js';
-import { loadContentGraph } from '../storage/content-source.js';
+import {
+  loadBranchSettlements,
+  loadContentGraph,
+} from '../storage/content-source.js';
 import { loadBylawsDocument } from './bylaws.js';
 import { loadBylawsLawDocument } from './bylaws-law.js';
 import { loadBylawsRevisionDocument } from './bylaws-revision.js';
@@ -55,6 +58,7 @@ function buildSitemapXml(
   months: string[],
   years: number[],
   hasBylaws: boolean,
+  branchRoutes: string[] = [],
 ): void {
   const routes = [
     'index.html',
@@ -67,6 +71,7 @@ function buildSitemapXml(
     'accounting/reports/index.html',
     ...months.map((m) => `accounting/reports/monthly/${m}.html`),
     ...years.map((y) => `accounting/reports/annual/${y}.html`),
+    ...branchRoutes,
     'union/index.html',
     ...(hasBylaws ? ['union/bylaws-guide.html', 'union/bylaws.html'] : []),
   ];
@@ -148,6 +153,11 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
   const bylawsDoc = loadBylawsDocument(projectRoot);
   const bylawsLawDoc = loadBylawsLawDocument(projectRoot);
   const bylawsRevisionDoc = loadBylawsRevisionDocument(projectRoot);
+  const branchSettlements = loadBranchSettlements(
+    projectRoot,
+    unitsCfg.units,
+    coaCfg.accounts,
+  );
 
   // 1. Portal Home (/)
   writeOutFile(
@@ -191,6 +201,7 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     graph,
     assets,
     baseUrl,
+    branchSettlements,
   );
 
   const historyDoc = graph.documentsById.get('notice:logistics-union-9-years');
@@ -220,7 +231,15 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     'robots.txt',
     `User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`,
   );
-  buildSitemapXml(outDir, baseUrl, graph.listedDocuments, months, years, Boolean(bylawsDoc));
+  buildSitemapXml(
+    outDir,
+    baseUrl,
+    graph.listedDocuments,
+    months,
+    years,
+    Boolean(bylawsDoc),
+    accStats.publicBranchRoutes,
+  );
 
   const pagesWritten =
     1 +

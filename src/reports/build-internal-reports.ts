@@ -5,6 +5,10 @@ import {
   summarizePeriod,
   validateLedgerRecords,
 } from '../domain/accounting.js';
+import {
+  reconcileBranchGrantsWithHq,
+  summarizeBranchSettlement,
+} from '../domain/branch-settlement.js';
 import type { Account, Unit } from '../domain/types.js';
 import {
   escapeHtml as esc,
@@ -17,6 +21,7 @@ import {
   renderMonthlyFlowSvg,
   renderUnitComparisonSvg,
 } from '../site/svg-charts.js';
+import { loadBranchSettlements } from '../storage/content-source.js';
 import type { UnionRepositories } from '../storage/repositories.js';
 
 export interface BuildInternalReportsOptions {
@@ -205,6 +210,12 @@ export async function buildInternalReports(
   if (validation.errors.length > 0) {
     throw new Error(`원장 검증 실패: ${validation.errors.slice(0, 5).join('; ')}`);
   }
+  const branchSettlements = loadBranchSettlements(
+    projectRoot,
+    unitsCfg.units,
+    checkAccounts,
+  );
+  const unitByCode = new Map(unitsCfg.units.map((u) => [u.code, u]));
 
   const allYms = [...new Set(entries.map((r) => r.ym).filter(Boolean))].sort();
   if (allYms.length === 0) {
@@ -593,6 +604,76 @@ export async function buildInternalReports(
           )
         : ['<li>해당 연도 원장 검수 특이사항 없음 (월별 잔액 100% 일치)</li>'];
 
+    const yearBranchSettlements = branchSettlements.filter((s) => s.year === targetYear);
+    let branchAuditSectionHtml = '';
+    if (yearBranchSettlements.length > 0) {
+      const blocks = yearBranchSettlements
+        .map((s) => {
+          const unit = unitByCode.get(s.unitCode);
+          if (!unit) return '';
+          const sum = summarizeBranchSettlement(s);
+          const rec = reconcileBranchGrantsWithHq(s, entries, unit);
+          const monthRows = rec.months
+            .map((m) => {
+              const style = m.matched ? '' : ' style="background:#fdeeee;"';
+              const diffTxt =
+                m.diffAmount === 0 ? '일치' : `${fmtSigned(m.diffAmount)}원`;
+              return `<tr${style}><th scope="row">${m.month}월</th>
+                <td class="num">${fmtWon(m.hqAmount)}</td>
+                <td class="num">${fmtWon(m.branchAmount)}</td>
+                <td class="ctr"><b>${esc(diffTxt)}</b></td>
+                <td>${esc([...m.hqNotes, ...m.branchNotes].join(' / '))}</td></tr>`;
+            })
+            .join('\n');
+          const notes = s.reconciliationNotes
+            .map((n) => `<li><b>[${esc(n.status)}]</b> ${esc(n.summary)}</li>`)
+            .join('\n');
+          const doubleRiskItems = s.expenses
+            .filter((e) => e.doubleCountRisk)
+            .map(
+              (e) =>
+                `<li><b>이중계산 점검</b>: ${esc(e.legacyItem)} ${fmtWon(e.amount)}원 (${esc(e.note || '비고 없음')}) — ${esc(e.mappedCoa.mappingNote ?? '본조 지부찬조 내역과 중복 여부 확인')}</li>`,
+            )
+            .join('\n');
+          return `<h3>${esc(unit.officialName)} (${s.year}년 요약 결산서 · ${esc(s.visibility)})</h3>
+          <p class="subtitle">기초이월 ${fmtWon(sum.carryOver)}원 · 당기순수입 ${fmtWon(sum.currentIncome)}원 · 사업지출 ${fmtWon(sum.expenditure)}원 · 기말잔액 ${fmtWon(sum.endingBalance)}원 · 본조 교부금 차액 ${fmtSigned(rec.diffTotal)}원 (${rec.matchedMonths}/12개월 일치)</p>
+          <div tabindex="0" role="region" aria-label="${esc(unit.officialName)} ${s.year}년 교부금 대조표" class="table-wrapper">
+            <table>
+              <thead><tr><th>월</th><th>본조 전출액</th><th>지부 기재액</th><th>차액(지부-본조)</th><th>비고</th></tr></thead>
+              <tbody>
+                ${monthRows}
+                <tr class="subtot"><th scope="row">합계</th><td class="num">${fmtWon(rec.hqTotal)}</td><td class="num">${fmtWon(rec.branchTotal)}</td><td class="ctr"><b>${fmtSigned(rec.diffTotal)}원</b></td><td>일치 ${rec.matchedMonths}개월 / 차이 ${rec.mismatchedMonths}개월</td></tr>
+              </tbody>
+            </table>
+          </div>
+          ${notes || doubleRiskItems ? `<div class="note-box"><ul>${notes}${doubleRiskItems}</ul></div>` : ''}`;
+        })
+        .filter(Boolean)
+        .join('\n');
+
+      if (blocks) {
+        branchAuditSectionHtml = `
+  <h2>5. 지부 연차 결산서 ↔ 본조 원장 교차대조 (감사 참고)</h2>
+  ${blocks}`;
+      }
+    } else if (branchSettlements.length > 0) {
+      const pendingItems = branchSettlements.flatMap((s) => {
+        const unit = unitByCode.get(s.unitCode);
+        const unitName = unit?.officialName ?? s.unitCode;
+        return s.reconciliationNotes
+          .filter((n) => n.status === 'unverified')
+          .map(
+            (n) =>
+              `<li><b>[${esc(unitName)} ${s.year}년${n.month ? ` ${n.month}월` : ''}]</b> ${esc(n.summary)}</li>`,
+          );
+      });
+      if (pendingItems.length > 0) {
+        branchAuditSectionHtml = `
+  <h2>5. 과거 지부 결산서 미확인 교차대조 이력 (감사 참고)</h2>
+  <div class="note-box"><ul>${pendingItems.join('\n')}</ul></div>`;
+      }
+    }
+
     const periodLabel = `${yMonths[0] ?? ''} ~ ${yMonths[yMonths.length - 1] ?? ''}`;
     const title = `${targetYear}년 정기 대의원대회 결산 보고서`;
 
@@ -658,6 +739,7 @@ export async function buildInternalReports(
 
   <h2>4. 회계 검수 및 특이사항 보고</h2>
   <div class="note-box"><ul>${auditItems.join('\n')}</ul></div>
+  ${branchAuditSectionHtml}
 </div>
 </body>
 </html>`;

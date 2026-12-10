@@ -30,8 +30,12 @@ import type {
   DirectoryBundle,
   DocumentRecordV3,
   PersonRole,
+  Unit,
 } from '../domain/types.js';
-import { loadContentGraph } from '../storage/content-source.js';
+import {
+  FileSystemContentSource,
+  loadContentGraph,
+} from '../storage/content-source.js';
 import { readConfiguredPrivacySalt } from '../storage/privacy-salt.js';
 import type { UnionRepositories } from '../storage/repositories.js';
 import { findMarkdownSyntaxResidues } from './mom-renderer.js';
@@ -325,7 +329,19 @@ export async function validateSite(
   const coaCfg = readJson<{ accounts: Account[] }>(
     path.join(projectRoot, 'config', 'coa.json'),
   );
+  const unitsCfg = readJson<{ units: Unit[] }>(
+    path.join(projectRoot, 'config', 'units.json'),
+  );
   const publicDir = path.join(projectRoot, 'data', 'public');
+
+  // 1b. Historical Branch Annual Settlements validation
+  const branchValidation = new FileSystemContentSource(projectRoot).validateBranchSettlements(
+    unitsCfg.units,
+    coaCfg.accounts,
+  );
+  if (!branchValidation.success) {
+    errors.push(...branchValidation.errors);
+  }
 
   // 2. Load privacy verification material
   const officialsJson = readJson<PublicOfficialsJson>(
@@ -406,6 +422,24 @@ export async function validateSite(
       text: fs.readFileSync(path.join(publicDir, 'public_officials.json'), 'utf8'),
       label: 'data/public/public_officials.json',
       allowedPlaintext: allowedAllOfficials,
+      bundle,
+      hashIndex,
+      salt,
+      errors,
+    });
+  }
+
+  const branchSettlementsPath = path.join(
+    projectRoot,
+    '_source',
+    'accounting',
+    'branch-settlements.json',
+  );
+  if (fs.existsSync(branchSettlementsPath)) {
+    checkTextPrivacy({
+      text: fs.readFileSync(branchSettlementsPath, 'utf8'),
+      label: '_source/accounting/branch-settlements.json',
+      allowedPlaintext: new Set(),
       bundle,
       hashIndex,
       salt,

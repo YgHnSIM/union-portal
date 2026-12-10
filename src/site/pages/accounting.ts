@@ -2,12 +2,17 @@ import {
   summarizeAnnualCoa,
   summarizePeriod,
 } from '../../domain/accounting.js';
+import type { BranchSettlement } from '../../domain/branch-settlement.js';
 import type { ContentGraph } from '../../domain/content-graph.js';
 import type {
   PublicLedgerJson,
   PublicLinkEntry,
 } from '../../domain/public-projection.js';
 import type { DocumentRecordV3, LedgerEntry, Unit } from '../../domain/types.js';
+import {
+  buildBranchSettlementPages,
+  groupBranchSettlementsForSite,
+} from './branch-settlements.js';
 import {
   type AssetManifest,
   assetHref,
@@ -42,8 +47,19 @@ export function buildAccountingPages(
   graph: ContentGraph,
   assets: AssetManifest,
   baseUrl: string,
-): { pages: number; monthlyReports: number; annualReports: number } {
+  branchSettlements: BranchSettlement[] = [],
+): {
+  pages: number;
+  monthlyReports: number;
+  annualReports: number;
+  branchReports: number;
+  publicBranchRoutes: string[];
+} {
   let pages = 0;
+
+  const branchGroups = groupBranchSettlementsForSite(branchSettlements, entries, units);
+  const publicBranchGroups = branchGroups.filter((g) => g.isPublicListed);
+  const publicBranchByUnit = new Map(publicBranchGroups.map((g) => [g.unit.code, g]));
 
   // 1. Emit _site/accounting/data/{public_ledger.json, public_ledger.js, public_links.js}
   writeOutFile(
@@ -402,13 +418,17 @@ export function buildAccountingPages(
       .map((u) => {
         const st = u.status === 'active' ? '운영중' : '폐지';
         const per = `${u.openedOn} ~ ${u.closedOn ?? '현재'}`;
+        const brGrp = publicBranchByUnit.get(u.code);
+        const brLink = brGrp
+          ? ` · <a href="${escapeAttr(`reports/branch/${u.code}.html`)}">과거 연차 결산서(${brGrp.years[0]}~${brGrp.years[brGrp.years.length - 1]}) →</a>`
+          : '';
         return `<tr><th scope="row">${escapeHtml(u.code)}</th>
           <td class="ctr" data-label="표준명칭">${escapeHtml(u.officialName)}</td>
           <td class="ctr" data-label="원장약칭">${escapeHtml(u.shortName)}</td>
           <td data-label="정식명칭">${escapeHtml(u.fullName)}</td>
           <td class="ctr" data-label="상태">${st}</td>
           <td class="ctr" data-label="운영기간">${escapeHtml(per)}</td>
-          <td data-label="비고">${escapeHtml(u.note)}</td></tr>`;
+          <td data-label="비고">${escapeHtml(u.note)}${brLink}</td></tr>`;
       })
       .join('\n');
 
@@ -928,6 +948,17 @@ export function buildAccountingPages(
       ${nextBtn}
     </nav>`;
 
+    const matchedBranchLinks = publicBranchGroups
+      .filter((g) => g.years.includes(targetYear))
+      .map(
+        (g) =>
+          `<a href="${escapeAttr(`../branch/${g.unit.code}.html#year-${targetYear}`)}"><strong>${escapeHtml(g.unit.officialName)} ${targetYear}년 연차 결산서(요약본)</strong> 및 본조 교부금 대조 보기 →</a>`,
+      );
+    const branchBanner =
+      matchedBranchLinks.length > 0
+        ? `<div class="privacy-notice-banner no-print">지부 결산서 연계: ${matchedBranchLinks.join(' · ')}</div>`
+        : '';
+
     const title = `${targetYear}년 대의원대회 결산 보고서`;
     const bodyHtml = `
   <header class="page-masthead" data-year-tone="${yearTone(targetYear)}">
@@ -941,6 +972,7 @@ export function buildAccountingPages(
   </header>
 
   ${navBar}
+  ${branchBanner}
 
   <div class="kpi-strip" role="region" aria-label="${targetYear}년 재정 요약">
     <div class="kpi"><div class="label">기초 잔액</div><div class="value">${fmtWon(opBal)}원</div></div>
@@ -1254,6 +1286,34 @@ export function buildAccountingPages(
 
     const allYearsBtn = `<button type="button" class="year-chip year-chip--all" data-filter-year="all" aria-pressed="${String(defaultYear === undefined)}">전체 ${months.length}개월 보기</button>`;
 
+    const branchArchiveSection =
+      publicBranchGroups.length > 0
+        ? `
+  <section class="section-band" aria-labelledby="sec-branch-archive">
+    <div class="section-head">
+      <h2 id="sec-branch-archive">3. 지부 과거 연차 결산서 (요약본)</h2>
+      <span class="section-sub">거래 단위 원장 도입 이전 기록 · 본조 합계와 분리 집계</span>
+    </div>
+    <div class="archive-grid">
+      ${publicBranchGroups
+        .map((g) => {
+          const minY = g.years[0]!;
+          const maxY = g.years[g.years.length - 1]!;
+          const latest = g.summaries[g.summaries.length - 1]!;
+          const totExp = g.summaries.reduce((a, s) => a + s.expenditure, 0);
+          return `<article class="report-entry">
+            <div>
+              <h3>${escapeHtml(g.unit.officialName)} ${minY}~${maxY}년 결산서 (${g.years.length}개년)</h3>
+              <p class="meta-figures">누적 사업지출 ${fmtWon(totExp)}원 / ${maxY}년 말 잔액 ${fmtWon(latest.endingBalance)}원 · 본조 교부금 교차대조 포함</p>
+            </div>
+            <a class="btn small entry-link" href="${escapeAttr(`branch/${g.unit.code}.html`)}">결산서 열기</a>
+          </article>`;
+        })
+        .join('\n      ')}
+    </div>
+  </section>`
+        : '';
+
     const bodyHtml = `
   <header class="page-masthead">
     <div>
@@ -1286,7 +1346,8 @@ export function buildAccountingPages(
       ${moreYearsHtml}
     </div>
     ${yearSections.join('\n')}
-  </section>`;
+  </section>
+  ${branchArchiveSection}`;
 
     const toggleScript = `<script>
 (function(){
@@ -1345,9 +1406,20 @@ export function buildAccountingPages(
     pages += 1;
   }
 
+  // 8. /accounting/reports/branch/<UNIT>.html (Historical Branch Annual Settlements)
+  const branchResult = buildBranchSettlementPages(
+    outDir,
+    branchGroups,
+    assets,
+    baseUrl,
+  );
+  pages += branchResult.pages;
+
   return {
     pages,
     monthlyReports: months.length,
     annualReports: years.length,
+    branchReports: branchResult.pages,
+    publicBranchRoutes: branchResult.publicRoutes,
   };
 }

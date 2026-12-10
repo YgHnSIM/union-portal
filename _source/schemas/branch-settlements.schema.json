@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yghnsim.github.io/union-portal/schema/branch-settlements.schema.json",
+  "title": "Historical Branch Annual Settlements",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "settlements"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "settlements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "unitCode",
+          "year",
+          "title",
+          "period",
+          "visibility",
+          "sourceFormat",
+          "sourceNote",
+          "reportedTotals",
+          "income",
+          "expenses",
+          "reconciliationNotes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Z]{2,6}-\\d{4}$"
+          },
+          "unitCode": {
+            "type": "string",
+            "pattern": "^[A-Z]{2,6}$"
+          },
+          "year": {
+            "type": "integer",
+            "minimum": 2000,
+            "maximum": 2100
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "period": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from", "to"],
+            "properties": {
+              "from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+              "to": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+            }
+          },
+          "visibility": {
+            "type": "string",
+            "enum": ["public", "unlisted", "internal_only"]
+          },
+          "sourceFormat": {
+            "type": "string",
+            "enum": ["annual_summary_pdf", "annual_summary_sheet", "annual_summary_doc"]
+          },
+          "sourceNote": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reportedTotals": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["revenue", "expenditure"],
+            "properties": {
+              "revenue": { "type": "integer", "minimum": 0 },
+              "expenditure": { "type": "integer", "minimum": 0 }
+            }
+          },
+          "income": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["carryOver", "grantsMonthly", "donations", "interestAndOther"],
+            "properties": {
+              "carryOver": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["amount", "reportedLabel"],
+                "properties": {
+                  "amount": { "type": "integer", "minimum": 0 },
+                  "reportedLabel": { "type": "string", "minLength": 1 },
+                  "note": { "type": "string" }
+                }
+              },
+              "grantsMonthly": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["month", "amount"],
+                  "properties": {
+                    "month": { "type": "integer", "minimum": 1, "maximum": 12 },
+                    "amount": { "type": "integer", "minimum": 0 },
+                    "note": { "type": "string" },
+                    "attrYm": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" }
+                  }
+                }
+              },
+              "donations": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["amount"],
+                "properties": {
+                  "amount": { "type": "integer", "minimum": 0 },
+                  "note": { "type": "string" }
+                }
+              },
+              "interestAndOther": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["amount"],
+                "properties": {
+                  "amount": { "type": "integer", "minimum": 0 },
+                  "note": { "type": "string" }
+                }
+              }
+            }
+          },
+          "expenses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["legacyGroup", "legacyItem", "amount", "note", "mappedCoa"],
+              "properties": {
+                "legacyGroup": {
+                  "type": "string",
+                  "enum": ["활동비", "행사비", "예비비", "기타"]
+                },
+                "legacyItem": { "type": "string", "minLength": 1 },
+                "amount": { "type": "integer", "minimum": 0 },
+                "note": { "type": "string" },
+                "doubleCountRisk": { "type": "boolean" },
+                "mappedCoa": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["gwan", "hang", "mok", "confidence"],
+                  "properties": {
+                    "gwan": { "type": "string", "minLength": 1 },
+                    "hang": { "type": "string", "minLength": 1 },
+                    "mok": { "type": "string", "minLength": 1 },
+                    "confidence": {
+                      "type": "string",
+                      "enum": ["exact", "approximate", "mixed"]
+                    },
+                    "mappingNote": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "reconciliationNotes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["scope", "status", "summary"],
+              "properties": {
+                "month": { "type": "integer", "minimum": 1, "maximum": 12 },
+                "scope": {
+                  "type": "string",
+                  "enum": ["grant_diff", "double_count", "period_note", "typo_note"]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": ["unverified", "explained", "resolved"]
+                },
+                "summary": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
