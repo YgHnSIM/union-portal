@@ -240,6 +240,7 @@
         "complete": false
       },
       "relatedDocumentIds": [
+        "knowledge:fixed-term-priority-hiring-analysis",
         "statement:성명서_20261124",
         "statement:연차휴가_금지조치_규탄_성명서",
         "mom:202611"
@@ -400,6 +401,44 @@
         "notice:logistics-union-9-years"
       ],
       "displayOrder": 8,
+      "presentation": {
+        "print": {}
+      }
+    },
+    {
+      "id": "knowledge:fixed-term-priority-hiring-analysis",
+      "category": "knowledge",
+      "route": "archive/knowledge/fixed-term-priority-hiring-analysis.html",
+      "title": "공무직(발착) 채용 구조와 현장 기간제 우선 고용 쟁점 해설",
+      "summary": "우체국물류지원단 2027년도 1분기 공무직(발착) 채용공고, 노조의 우선 고용 협조 요청 공문, 경영지원실 회신(서류전형 배점표)을 대조해 배점·가점·경력인정의 구조적 한계와 「기간제법」 제4·5조 쟁점, 향후 응시 실무 유의사항을 정리합니다.",
+      "dates": {
+        "publishedOn": "2026-12-11",
+        "modifiedOn": "2026-12-11",
+        "reviewedOn": "2026-12-11",
+        "eventOn": "2026-12-04"
+      },
+      "workflow": {
+        "status": "reviewed",
+        "visibility": "public"
+      },
+      "topicIds": [
+        "employment-stability",
+        "staffing",
+        "labor-intensity"
+      ],
+      "evidence": {
+        "count": 5,
+        "note": "2027년도 1분기 공무직(발착) 채용공고, 노조 우선 고용 협조 요청 공문, 경영지원실 회신·배점표 및 현행 기간제법·채용절차법 대조",
+        "noteVisibility": "public",
+        "sourceIds": [],
+        "complete": false
+      },
+      "relatedDocumentIds": [
+        "statement:성명서_20261210",
+        "mom:202611",
+        "notice:logistics-union-9-years"
+      ],
+      "displayOrder": 9,
       "presentation": {
         "print": {}
       }
