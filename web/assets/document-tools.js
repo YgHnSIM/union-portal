@@ -338,7 +338,8 @@
     nav.className = 'document-toc';
     nav.setAttribute('aria-label', '문서 목차');
     nav.dataset.generatedToc = 'true';
-    nav.innerHTML = '<div class="document-toc-heading"><h2 class="document-toc-title">문서 목차</h2><button class="document-toc-toggle" type="button">목차 접기</button></div>';
+    nav.dataset.collapsed = 'true';
+    nav.innerHTML = '<div class="document-toc-heading"><h2 class="document-toc-title">문서 목차</h2><button class="document-toc-toggle" type="button" aria-expanded="false">목차 펼치기</button></div>';
     const list = document.createElement('ol');
     list.className = 'document-toc-sections';
     tocGroups(headings).forEach((group) => {
@@ -394,12 +395,14 @@
       toggle.setAttribute('aria-expanded', String(!collapsed));
       toggle.textContent = collapsed ? '목차 펼치기' : '목차 접기';
     };
-    setCollapsed(mobileQuery.matches);
+    setCollapsed(true);
     toggle.addEventListener('click', () => setCollapsed(toc.dataset.collapsed !== 'true'));
     sections.addEventListener('click', (event) => {
       if (mobileQuery.matches && event.target.closest('a')) setCollapsed(true);
     });
-    mobileQuery.addEventListener('change', (event) => setCollapsed(event.matches));
+    mobileQuery.addEventListener('change', (event) => {
+      if (event.matches) setCollapsed(true);
+    });
 
     const body = article.querySelector('[data-copy-body]');
     const headings = body ? Array.from(body.querySelectorAll('h2, h3')).filter((heading) => heading.id) : [];

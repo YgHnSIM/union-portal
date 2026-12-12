@@ -316,10 +316,12 @@ export function renderStudyGuideHtml(params: {
 
   <div class="page-shell">
     <aside class="toc-sidebar" aria-label="문서 목차">
-      <p class="toc-heading">목차 Contents</p>
-      <nav id="toc-desktop-nav">
-        ${tocHtml}
-      </nav>
+      <details class="toc-disclosure" open>
+        <summary class="toc-heading toc-disclosure__summary">목차 Contents</summary>
+        <nav id="toc-desktop-nav">
+          ${tocHtml}
+        </nav>
+      </details>
 
       ${legendHtml}
 

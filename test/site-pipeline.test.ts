@@ -464,6 +464,8 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
       'utf8',
     );
     assert.match(mdNoticeHtml, /마크다운 원본에서 HTML을 생성하며/);
+    assert.match(mdNoticeHtml, /class="document-toc"[^>]*data-collapsed="true"/);
+    assert.match(mdNoticeHtml, /aria-expanded="false"[^>]*>목차 펼치기<\/button>/);
     await assert.rejects(() =>
       fs.stat(path.join(siteDir, 'archive', 'notice', 'md_notice_2026.md')),
     );
@@ -471,6 +473,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
     assert.match(momHtml, /data-privacy-zone="finance"/);
     assert.match(momHtml, /HQ-2026-902/);
     assert.match(momHtml, /880,000원/);
+    assert.match(momHtml, /class="document-toc"[^>]*data-collapsed="true"/);
 
     const stmtHtml = await fs.readFile(
       path.join(siteDir, 'archive', 'statement', '202605_test.html'),
@@ -524,12 +527,14 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
     const bylawsRevFullHtml = await fs.readFile(bylawsRevFullPath, 'utf8');
     assert.match(bylawsGuideHtml, /노동조합 규약 한눈에 보기/);
     assert.match(bylawsFullHtml, /id="art-37-2"/);
+    assert.match(bylawsFullHtml, /<details class="bylaws-toc-disclosure" id="bylaws-toc-disclosure" open>/);
     assert.match(bylawsLawHtml, /noindex,follow/);
     assert.match(bylawsLawHtml, /조합 규약 · 현행 노조법 비교 분석/);
     assert.match(bylawsRevDiffHtml, /noindex,follow/);
     assert.match(bylawsRevDiffHtml, /unlisted-suite-nav/);
     assert.match(bylawsRevFullHtml, /noindex,follow/);
     assert.match(bylawsRevFullHtml, /unlisted-suite-nav/);
+    assert.match(bylawsRevFullHtml, /<details class="bylaws-toc-disclosure" id="rev-full-toc-disclosure" open>/);
     assert.ok(sitemap.includes('union/bylaws-guide.html'));
     assert.ok(sitemap.includes('union/bylaws.html'));
     for (const unlistedName of ['bylaws-law.html', 'bylaws-revision-diff.html', 'bylaws-revision-full.html']) {
@@ -848,6 +853,8 @@ test('학습자료 빌드·sitemap/noindex 계약 및 4종 구조 검증 게이�
     assert.match(guideHtml, /\.\.\/\.\.\/assets\/study-guide\.css\?v=/);
     assert.match(guideHtml, /\.\.\/\.\.\/assets\/study-guide\.js\?v=/);
     assert.match(guideHtml, /href="\.\.\/\.\.\/archive\/knowledge\/sample-guide\.html"/);
+    assert.match(guideHtml, /<details class="toc-disclosure" open>/);
+    assert.match(commHtml, /<details class="toc-disclosure" open>/);
     assert.match(commHtml, /<meta name="robots" content="noindex,nofollow">/);
     assert.ok(sitemap.includes('archive/study/sample-guide.html'));
     assert.ok(!sitemap.includes('archive/study/sample-commentary.html'));

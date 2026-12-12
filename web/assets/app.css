@@ -4514,6 +4514,10 @@
     margin-block-end: 0.6rem;
   }
 
+  .document-toc[data-collapsed="true"] .document-toc-heading {
+    margin-block-end: 0;
+  }
+
   .document-toc-title {
     font-size: calc(0.95rem * var(--font-scale));
     font-weight: 700;

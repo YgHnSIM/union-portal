@@ -86,12 +86,12 @@ function renderDocumentToc(toc: TocItem[]): string {
     })
     .join('\n');
 
-  return `<nav class="document-toc" aria-label="문서 목차" data-generated-toc="true">
+  return `<nav class="document-toc" aria-label="문서 목차" data-generated-toc="true" data-collapsed="true">
       <div class="document-toc-heading">
         <h2 class="document-toc-title">문서 목차</h2>
-        <button class="document-toc-toggle no-print" type="button">목차 접기</button>
+        <button class="document-toc-toggle no-print" type="button" aria-controls="document-toc-sections" aria-expanded="false">목차 펼치기</button>
       </div>
-      <ol class="document-toc-sections">
+      <ol class="document-toc-sections" id="document-toc-sections">
         ${listHtml}
       </ol>
     </nav>`;

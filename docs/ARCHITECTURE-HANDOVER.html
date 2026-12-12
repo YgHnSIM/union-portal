@@ -417,7 +417,7 @@
       }
 
       .toc-summary {
-        display: none;
+        display: flex;
         list-style: none;
         cursor: pointer;
         font-weight: 700;
@@ -430,6 +430,10 @@
       }
 
       .toc-summary::-webkit-details-marker { display: none; }
+
+      .toc-drawer[open] .toc-drawer-body {
+        margin-top: 0.65rem;
+      }
 
       .toc-summary-hint {
         font-size: 0.78rem;
@@ -445,12 +449,7 @@
       .toc-drawer:not([open]) .toc-summary-hint::before { content: "펼치기 ▼"; }
 
       .toc-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        margin-bottom: 0.65rem;
-        padding-bottom: 0.5rem;
-        border-bottom: 1px solid var(--rule-hair);
+        display: none;
       }
 
       .toc-head strong {
@@ -1245,7 +1244,7 @@
 
   <div class="page-shell">
     <aside class="toc-sidebar" aria-label="문서 목차 영역">
-      <details id="toc-drawer" class="toc-drawer" open>
+      <details id="toc-drawer" class="toc-drawer">
         <summary class="toc-summary">
           <span>목차 (총 12장) · 1장~12장 바로가기</span>
           <span class="toc-summary-hint" aria-hidden="true"></span>
@@ -3069,18 +3068,20 @@ git push origin main  # pre-push 훅 + GitHub Actions CI 통과 후 자동 배�
         chapters.forEach(function (ch) { obs.observe(ch); });
       }
 
-      // 7. Mobile Collapsible TOC Drawer
+      // 7. Collapsible TOC Drawer (collapsed by default)
       var tocDrawer = document.getElementById('toc-drawer');
       var mobileTocMq = window.matchMedia ? window.matchMedia('(max-width: 980px)') : null;
 
       function syncTocDrawer(e) {
         if (!tocDrawer) return;
         var isMobile = e && typeof e.matches === 'boolean' ? e.matches : window.innerWidth <= 980;
-        tocDrawer.open = !isMobile;
+        if (isMobile) {
+          tocDrawer.open = false;
+        }
       }
 
       if (tocDrawer) {
-        syncTocDrawer(mobileTocMq);
+        tocDrawer.open = false;
         if (mobileTocMq) {
           if (typeof mobileTocMq.addEventListener === 'function') {
             mobileTocMq.addEventListener('change', syncTocDrawer);
