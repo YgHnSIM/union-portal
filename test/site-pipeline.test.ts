@@ -8,6 +8,7 @@ import { computePrivacyHashes } from '../src/domain/privacy.js';
 import { buildSite } from '../src/site/build-site.js';
 import { generateRedirects } from '../src/site/generate-redirects.js';
 import { validateSite } from '../src/site/validate-site.js';
+import { FileSystemContentSource } from '../src/storage/content-source.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_SALT = 'unit-test-hmac-salt-fixed-secret-0123';
@@ -695,6 +696,213 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
       'utf8',
     );
     assert.match(momRedir, /archive\/mom\/202605\.html/);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('학습자료 빌드·sitemap/noindex 계약 및 4종 구조 검증 게이트를 검증한다', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-study-'));
+  try {
+    await createSiteFixture(tmpDir);
+
+    // Add two parent knowledge documents to catalog.json
+    const catalogPath = path.join(tmpDir, '_source', 'catalog.json');
+    const catalog = JSON.parse(await fs.readFile(catalogPath, 'utf8'));
+    catalog.documents.push(
+      {
+        id: 'knowledge:sample-guide',
+        category: 'knowledge',
+        route: 'archive/knowledge/sample-guide.html',
+        title: '샘플 교섭 가이드 해설',
+        summary: '샘플 교섭 가이드 요약입니다.',
+        dates: { publishedOn: '2026-05-23', modifiedOn: '2026-05-23', reviewedOn: '2026-05-23' },
+        workflow: { status: 'reviewed', visibility: 'public' },
+        topicIds: ['working-conditions'],
+        evidence: { count: 1, note: '테스트 근거', noteVisibility: 'public', sourceIds: [], complete: true },
+        relatedDocumentIds: [],
+        displayOrder: 1,
+        presentation: { print: {} },
+      },
+      {
+        id: 'knowledge:sample-commentary',
+        category: 'knowledge',
+        route: 'archive/knowledge/sample-commentary.html',
+        title: '샘플 평석 해설',
+        summary: '샘플 평석 요약입니다.',
+        dates: { publishedOn: '2026-05-24', modifiedOn: '2026-05-24', reviewedOn: '2026-05-24' },
+        workflow: { status: 'reviewed', visibility: 'public' },
+        topicIds: ['working-conditions'],
+        evidence: { count: 1, note: '테스트 평석', noteVisibility: 'public', sourceIds: [], complete: true },
+        relatedDocumentIds: [],
+        displayOrder: 2,
+        presentation: { print: {} },
+      },
+    );
+    await fs.writeFile(catalogPath, JSON.stringify(catalog, null, 2), 'utf8');
+
+    const knowledgeDir = path.join(tmpDir, '_source', 'knowledge');
+    await fs.mkdir(knowledgeDir, { recursive: true });
+    await fs.writeFile(
+      path.join(knowledgeDir, 'sample-guide.html'),
+      `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"></head><body><main class="archive-container document-article" data-document-category="지식"><header class="document-header"><h1 class="document-title">샘플 교섭 가이드 해설</h1></header><article class="post-article"><section class="post-summary"><a class="study-launch-btn" href="../study/sample-guide.html">학습자료 열기</a></section></article></main></body></html>`,
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(knowledgeDir, 'sample-commentary.html'),
+      `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"></head><body><main class="archive-container document-article" data-document-category="지식"><header class="document-header"><h1 class="document-title">샘플 평석 해설</h1></header><article class="post-article"><section class="post-summary"><a class="study-launch-btn" href="../study/sample-commentary.html">학습자료 열기</a></section></article></main></body></html>`,
+      'utf8',
+    );
+
+    const writeStudy = async (slug: string, manifest: Record<string, unknown>, bodyHtml: string) => {
+      const dir = path.join(tmpDir, '_source', 'study', slug);
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'study.json'), JSON.stringify(manifest, null, 2), 'utf8');
+      await fs.writeFile(path.join(dir, 'body.html'), bodyHtml, 'utf8');
+    };
+
+    const validBody = `
+<section class="chapter" id="part-0" data-layer="briefing" data-toc="0. 브리핑">
+  <div class="briefing-hero"><h2 id="part-0-heading">읽기 전 요약</h2><p>개요</p></div>
+</section>
+<section class="chapter" id="part-1" data-toc="1. 핵심 본문">
+  <h2 class="chapter-title" id="part-1-heading">Part 1. 핵심 본문</h2>
+  <div class="core-block" data-layer="core">
+    <p><button type="button" class="term-btn" data-term="sample-term">샘플 용어</button> 설명입니다.</p>
+  </div>
+  <div tabindex="0" role="region" aria-labelledby="tbl-sample" class="table-wrapper">
+    <table class="data-table" style="--col-2:'항목 A'; --col-3:'항목 B';">
+      <caption id="tbl-sample">샘플 비교표</caption>
+      <thead><tr><th>구분</th><th>항목 A</th><th>항목 B</th></tr></thead>
+      <tbody><tr><th>기준</th><td>값 1</td><td>값 2</td></tr></tbody>
+    </table>
+  </div>
+</section>`;
+
+    await writeStudy(
+      'sample-guide',
+      {
+        slug: 'sample-guide',
+        route: 'archive/study/sample-guide.html',
+        parentKnowledgeId: 'knowledge:sample-guide',
+        preset: 'guide',
+        toolbarBrand: '샘플 가이드',
+        eyebrow: '테스트 교육자료',
+        title: '샘플 교섭 가이드',
+        subtitle: '샘플 교섭 가이드 부제',
+        metaItems: ['기준일: 2026-05-23'],
+        glossarySection: {
+          title: 'Part 2. 용어사전',
+          intro: '용어 설명입니다.',
+          tocLabel: '2. 용어사전',
+          searchPlaceholder: '용어 검색',
+          categories: ['기초'],
+        },
+        glossary: {
+          'sample-term': { category: '기초', term: '샘플 용어', short: '핵심 설명' },
+        },
+      },
+      validBody,
+    );
+
+    await writeStudy(
+      'sample-commentary',
+      {
+        slug: 'sample-commentary',
+        route: 'archive/study/sample-commentary.html',
+        parentKnowledgeId: 'knowledge:sample-commentary',
+        preset: 'commentary',
+        robots: 'noindex,nofollow',
+        toolbarBrand: '샘플 평석',
+        eyebrow: '테스트 평석',
+        title: '샘플 평석 학습자료',
+        subtitle: '샘플 평석 부제',
+        metaItems: ['출전: 테스트 저널'],
+        glossarySection: {
+          title: 'Part 2. 용어사전',
+          intro: '용어 설명입니다.',
+          tocLabel: '2. 용어사전',
+          searchPlaceholder: '용어 검색',
+          categories: ['기초'],
+        },
+        glossary: {
+          'sample-term': { category: '기초', term: '샘플 용어', short: '핵심 설명' },
+        },
+      },
+      validBody,
+    );
+
+    const buildRes = await buildSite({ projectRoot: tmpDir, currentYm: '2026-05' });
+    assert.ok(buildRes.pagesWritten > 0);
+
+    const guideHtml = await fs.readFile(
+      path.join(tmpDir, '_site', 'archive', 'study', 'sample-guide.html'),
+      'utf8',
+    );
+    const commHtml = await fs.readFile(
+      path.join(tmpDir, '_site', 'archive', 'study', 'sample-commentary.html'),
+      'utf8',
+    );
+    const sitemap = await fs.readFile(path.join(tmpDir, '_site', 'sitemap.xml'), 'utf8');
+
+    assert.match(guideHtml, /\.\.\/\.\.\/assets\/study-guide\.css\?v=/);
+    assert.match(guideHtml, /\.\.\/\.\.\/assets\/study-guide\.js\?v=/);
+    assert.match(guideHtml, /href="\.\.\/\.\.\/archive\/knowledge\/sample-guide\.html"/);
+    assert.match(commHtml, /<meta name="robots" content="noindex,nofollow">/);
+    assert.ok(sitemap.includes('archive/study/sample-guide.html'));
+    assert.ok(!sitemap.includes('archive/study/sample-commentary.html'));
+
+    const valOk = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(valOk.ok, true, `validateSite failed: ${valOk.errors.join('; ')}`);
+
+    // Gate 1: missing #part-0
+    const cs = new FileSystemContentSource(tmpDir);
+    const graph = cs.load();
+    const guideBodyPath = path.join(tmpDir, '_source', 'study', 'sample-guide', 'body.html');
+    await fs.writeFile(
+      guideBodyPath,
+      `<section class="chapter" id="part-1"><h2 id="p1">본문</h2></section>`,
+      'utf8',
+    );
+    const missingPart0 = cs.validateStudyGuides(graph);
+    assert.equal(missingPart0.success, false);
+    assert.ok(missingPart0.errors.some((e) => e.includes('part-0')));
+
+    // Gate 2: undefined data-term key
+    await fs.writeFile(
+      guideBodyPath,
+      validBody.replace('data-term="sample-term"', 'data-term="undefined-term"'),
+      'utf8',
+    );
+    const badTerm = cs.validateStudyGuides(graph);
+    assert.equal(badTerm.success, false);
+    assert.ok(badTerm.errors.some((e) => e.includes('undefined-term')));
+
+    // Gate 3: missing --col-3 on 3-column .data-table
+    await fs.writeFile(
+      guideBodyPath,
+      validBody.replace("--col-2:'항목 A'; --col-3:'항목 B';", "--col-2:'항목 A';"),
+      'utf8',
+    );
+    const missingCol = cs.validateStudyGuides(graph);
+    assert.equal(missingCol.success, false);
+    assert.ok(missingCol.errors.some((e) => e.includes('--col-3')));
+
+    // Restore body, then Gate 4: missing link in parent knowledge document
+    await fs.writeFile(guideBodyPath, validBody, 'utf8');
+    await fs.writeFile(
+      path.join(knowledgeDir, 'sample-guide.html'),
+      `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"></head><body><main class="archive-container document-article"><h1 class="document-title">링크 누락</h1></main></body></html>`,
+      'utf8',
+    );
+    const missingParentLink = cs.validateStudyGuides(graph);
+    assert.equal(missingParentLink.success, false);
+    assert.ok(missingParentLink.errors.some((e) => e.includes('../study/sample-guide.html')));
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

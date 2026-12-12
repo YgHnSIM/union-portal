@@ -11,12 +11,23 @@ import {
   ContentGraphValidationError,
   type ContentSchemaBundle,
 } from '../domain/content-graph.js';
+import {
+  type StudyGuideSourceItem,
+  validateStudyGuideEntry,
+} from '../domain/study-guide.js';
 import type { Account, Unit } from '../domain/types.js';
 
 export interface ContentSource {
   validate(): { success: boolean; data?: ContentGraph; errors: string[] };
   load(): ContentGraph;
   loadBranchSettlements(units: Unit[], accounts: Account[]): BranchSettlement[];
+  validateStudyGuides(graph?: ContentGraph): {
+    success: boolean;
+    data: StudyGuideSourceItem[];
+    errors: string[];
+    warnings: string[];
+  };
+  loadStudyGuides(graph?: ContentGraph): StudyGuideSourceItem[];
 }
 
 function readText(filePath: string): string {
@@ -210,6 +221,144 @@ export class FileSystemContentSource implements ContentSource {
     }
     return result.data;
   }
+
+  validateStudyGuides(graph?: ContentGraph): {
+    success: boolean;
+    data: StudyGuideSourceItem[];
+    errors: string[];
+    warnings: string[];
+  } {
+    const studyRoot = path.join(this.absRoot, '_source', 'study');
+    if (!fs.existsSync(studyRoot)) {
+      return { success: true, data: [], errors: [], warnings: [] };
+    }
+
+    const schemaPath = path.join(
+      this.absRoot,
+      '_source',
+      'schemas',
+      'study-guide.schema.json',
+    );
+    if (!fs.existsSync(schemaPath)) {
+      return {
+        success: false,
+        data: [],
+        errors: ['_source/schemas/study-guide.schema.json: file is missing'],
+        warnings: [],
+      };
+    }
+
+    let schema: Record<string, unknown>;
+    try {
+      schema = JSON.parse(readText(schemaPath)) as Record<string, unknown>;
+    } catch (err) {
+      return {
+        success: false,
+        data: [],
+        errors: [
+          `_source/schemas/study-guide.schema.json: invalid JSON (${(err as Error).message})`,
+        ],
+        warnings: [],
+      };
+    }
+
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    const data: StudyGuideSourceItem[] = [];
+    const seenSlugs = new Set<string>();
+    const seenParents = new Set<string>();
+
+    const dirs = fs
+      .readdirSync(studyRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b, 'en'));
+
+    for (const slugDirName of dirs) {
+      const dirAbs = path.join(studyRoot, slugDirName);
+      const manifestPath = path.join(dirAbs, 'study.json');
+      const bodyPath = path.join(dirAbs, 'body.html');
+      const label = `_source/study/${slugDirName}`;
+
+      if (!fs.existsSync(manifestPath)) {
+        errors.push(`${label}/study.json: file is missing`);
+        continue;
+      }
+      if (!fs.existsSync(bodyPath)) {
+        errors.push(`${label}/body.html: file is missing`);
+        continue;
+      }
+
+      let manifestRaw: unknown;
+      try {
+        manifestRaw = JSON.parse(readText(manifestPath));
+      } catch (err) {
+        errors.push(`${label}/study.json: invalid JSON (${(err as Error).message})`);
+        continue;
+      }
+
+      const bodyHtml = readText(bodyPath);
+      let parentHtml: string | undefined;
+      if (
+        graph &&
+        manifestRaw &&
+        typeof manifestRaw === 'object' &&
+        'parentKnowledgeId' in manifestRaw &&
+        typeof (manifestRaw as Record<string, unknown>).parentKnowledgeId === 'string'
+      ) {
+        const parentId = (manifestRaw as Record<string, unknown>).parentKnowledgeId as string;
+        const parentSrcPath = graph.sourcePathsById.get(parentId);
+        if (parentSrcPath && fs.existsSync(parentSrcPath)) {
+          parentHtml = readText(parentSrcPath);
+        }
+      }
+
+      const result = validateStudyGuideEntry({
+        slugDirName,
+        manifestRaw,
+        bodyHtml,
+        manifestPath,
+        bodyPath,
+        schema,
+        graph,
+        parentHtml,
+      });
+
+      errors.push(...result.errors);
+      warnings.push(...result.warnings);
+
+      if (result.success && result.data) {
+        if (seenSlugs.has(result.data.manifest.slug)) {
+          errors.push(`${label}: duplicate study guide slug "${result.data.manifest.slug}"`);
+        } else {
+          seenSlugs.add(result.data.manifest.slug);
+        }
+        if (seenParents.has(result.data.manifest.parentKnowledgeId)) {
+          errors.push(
+            `${label}: duplicate parentKnowledgeId "${result.data.manifest.parentKnowledgeId}"`,
+          );
+        } else {
+          seenParents.add(result.data.manifest.parentKnowledgeId);
+        }
+        data.push(result.data);
+      }
+    }
+
+    return {
+      success: errors.length === 0,
+      data,
+      errors,
+      warnings,
+    };
+  }
+
+  loadStudyGuides(graph?: ContentGraph): StudyGuideSourceItem[] {
+    const result = this.validateStudyGuides(graph);
+    if (!result.success) {
+      throw new Error(`학습자료 검증 실패:\n${result.errors.join('\n')}`);
+    }
+    return result.data;
+  }
 }
 
 export function validateSourceTree(projectRoot: string): {
@@ -230,4 +379,11 @@ export function loadBranchSettlements(
   accounts: Account[],
 ): BranchSettlement[] {
   return new FileSystemContentSource(projectRoot).loadBranchSettlements(units, accounts);
+}
+
+export function loadStudyGuides(
+  projectRoot: string,
+  graph?: ContentGraph,
+): StudyGuideSourceItem[] {
+  return new FileSystemContentSource(projectRoot).loadStudyGuides(graph);
 }

@@ -335,13 +335,21 @@ export async function validateSite(
   const publicDir = path.join(projectRoot, 'data', 'public');
 
   // 1b. Historical Branch Annual Settlements validation
-  const branchValidation = new FileSystemContentSource(projectRoot).validateBranchSettlements(
+  const contentSource = new FileSystemContentSource(projectRoot);
+  const branchValidation = contentSource.validateBranchSettlements(
     unitsCfg.units,
     coaCfg.accounts,
   );
   if (!branchValidation.success) {
     errors.push(...branchValidation.errors);
   }
+
+  // 1c. Study guides structural & glossary validation
+  const studyValidation = contentSource.validateStudyGuides(graph);
+  if (!studyValidation.success) {
+    errors.push(...studyValidation.errors);
+  }
+  warnings.push(...studyValidation.warnings);
 
   // 2. Load privacy verification material
   const officialsJson = readJson<PublicOfficialsJson>(
@@ -473,6 +481,14 @@ export async function validateSite(
   for (const doc of graph.documents) {
     docByRoute.set(doc.route, doc);
   }
+  const studyByRoute = new Map<string, (typeof studyValidation.data)[number]>();
+  for (const guide of studyValidation.data) {
+    studyByRoute.set(guide.manifest.route, guide);
+    const parentDoc = graph.documentsById.get(guide.manifest.parentKnowledgeId);
+    if (parentDoc) {
+      docByRoute.set(guide.manifest.route, parentDoc);
+    }
+  }
 
   const publicLinksJsPath = path.join(siteDir, 'accounting', 'data', 'public_links.js');
   const publicLinksJsContent = fs.existsSync(publicLinksJsPath)
@@ -539,6 +555,28 @@ export async function validateSite(
     }
   }
 
+  // Enforce study guide build & indexing contracts
+  for (const guide of studyValidation.data) {
+    const parentDoc = graph.documentsById.get(guide.manifest.parentKnowledgeId);
+    if (parentDoc?.workflow.visibility === 'internal_only') continue;
+
+    const builtPath = path.join(siteDir, ...guide.manifest.route.split('/'));
+    if (!fs.existsSync(builtPath)) {
+      errors.push(`학습자료 HTML이 빌드되지 않았습니다: ${guide.manifest.route}`);
+    }
+    const expectsNoindex =
+      Boolean(guide.manifest.robots?.toLowerCase().includes('noindex')) ||
+      parentDoc?.workflow.visibility === 'unlisted';
+    const routeInSitemap =
+      sitemapContent.includes(guide.manifest.route) ||
+      sitemapContent.includes(encodeURI(guide.manifest.route));
+    if (expectsNoindex && routeInSitemap) {
+      errors.push(`noindex 학습자료가 sitemap.xml에 노출되었습니다: ${guide.manifest.route}`);
+    } else if (!expectsNoindex && !routeInSitemap) {
+      errors.push(`공개 학습자료가 sitemap.xml에 누락되었습니다: ${guide.manifest.route}`);
+    }
+  }
+
   // Active union officials allowlist (for /union/index.html: strictly our union's active members)
   const activeOfficialNames = new Set(
     officialsJson.officials
@@ -580,7 +618,16 @@ export async function validateSite(
     }
 
     const doc = docByRoute.get(relPosix);
-    if (doc?.workflow.visibility === 'unlisted' || unlistedUnionSet.has(relPosix)) {
+    const studyItem = studyByRoute.get(relPosix);
+    if (studyItem?.manifest.robots) {
+      const actualRobots = (extracted.robotsContent ?? '').replace(/\s+/g, '');
+      const expectedRobots = studyItem.manifest.robots.replace(/\s+/g, '');
+      if (actualRobots !== expectedRobots) {
+        errors.push(
+          `${relPosix}: 학습자료 robots 메타가 일치하지 않습니다 (기대: "${expectedRobots}", 실제: "${actualRobots}")`,
+        );
+      }
+    } else if (doc?.workflow.visibility === 'unlisted' || unlistedUnionSet.has(relPosix)) {
       const robots = (extracted.robotsContent ?? '').replace(/\s+/g, '');
       if (robots !== 'noindex,follow') {
         errors.push(`${relPosix}: unlisted 문서는 robots="noindex,follow" 여야 합니다.`);

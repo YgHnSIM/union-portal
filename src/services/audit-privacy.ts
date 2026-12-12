@@ -182,6 +182,69 @@ export async function runPrivacyAudit(options: {
     }
   }
 
+  // 3b. Audit study guide sources (_source/study/*) via ContentSource
+  const studyGuides = contentSource.loadStudyGuides(graph);
+  for (const guide of studyGuides) {
+    const parentDoc = graph.documentsById.get(guide.manifest.parentKnowledgeId);
+    if (parentDoc?.workflow.visibility === 'internal_only') continue;
+    documentsAudited += 1;
+
+    const auditOpts = {
+      eventOn: parentDoc?.dates.eventOn ?? parentDoc?.dates.publishedOn ?? null,
+      category: 'knowledge',
+      allowHistoricalOfficials: false,
+    };
+
+    const metaChunks: string[] = [
+      guide.manifest.toolbarBrand,
+      guide.manifest.eyebrow,
+      guide.manifest.title,
+      guide.manifest.subtitle,
+      ...guide.manifest.metaItems,
+      guide.manifest.glossarySection.title,
+      guide.manifest.glossarySection.intro,
+      guide.manifest.glossarySection.tocLabel,
+      ...Object.values(guide.manifest.glossary).flatMap((g) => [
+        g.term,
+        g.hanja ?? '',
+        g.short,
+        g.detail ?? '',
+      ]),
+    ];
+    if (guide.manifest.referenceIndex) {
+      metaChunks.push(
+        guide.manifest.referenceIndex.badge,
+        guide.manifest.referenceIndex.title,
+        ...guide.manifest.referenceIndex.groups.flatMap((grp) => [
+          grp.heading,
+          ...grp.items,
+        ]),
+      );
+    }
+
+    const metaFindings = auditDocumentPrivacy(
+      { ...auditOpts, isHtml: false },
+      metaChunks.join('\n'),
+      bundle,
+    ).map((f) => ({ ...f, line: 0, section: 'study-manifest' }));
+    const bodyFindings = auditDocumentPrivacy(
+      { ...auditOpts, isHtml: true },
+      guide.bodyHtml,
+      bundle,
+    );
+    const combinedFindings = [...metaFindings, ...bodyFindings];
+
+    if (combinedFindings.length > 0) {
+      documentFindings.push({
+        docId: `study:${guide.manifest.slug}`,
+        file: path.relative(projectRoot, guide.bodyPath).replace(/\\/g, '/'),
+        category: 'knowledge',
+        visibility: parentDoc?.workflow.visibility ?? 'public',
+        findings: combinedFindings,
+      });
+    }
+  }
+
   // 4. Audit union bylaws & revision sources strictly (zero PII allowed)
   const zeroOfficialBundle = { ...bundle, roles: [] };
   const unionZeroPiiFiles: Array<{ rel: string; docId: string; visibility: string }> = [

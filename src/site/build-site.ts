@@ -21,6 +21,7 @@ import { buildAccountingPages } from './pages/accounting.js';
 import { buildArchiveDetailPages, buildArchiveIndexPages } from './pages/archive.js';
 import { buildPortalHomeHtml } from './pages/home.js';
 import { buildUnionPages } from './pages/union.js';
+import { buildStudyGuidePages } from './study-guide.js';
 import {
   SITE_BASE_URL,
   canonicalUrlForRoute,
@@ -59,12 +60,14 @@ function buildSitemapXml(
   years: number[],
   hasBylaws: boolean,
   branchRoutes: string[] = [],
+  studyRoutes: string[] = [],
 ): void {
   const routes = [
     'index.html',
     'archive/index.html',
     ...CATEGORY_REGISTRY.map((c) => `${c.directory}/index.html`),
     ...listedDocs.map((d) => d.route),
+    ...studyRoutes,
     'accounting/index.html',
     'accounting/ledger.html',
     'accounting/coa.html',
@@ -189,6 +192,7 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     baseUrl,
     warnings,
   );
+  const studyStats = buildStudyGuidePages(projectRoot, outDir, graph, assets, baseUrl);
 
   // 3. Accounting Pages
   const accStats = buildAccountingPages(
@@ -239,6 +243,7 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     years,
     Boolean(bylawsDoc),
     accStats.publicBranchRoutes,
+    studyStats.publicSitemapRoutes,
   );
 
   const pagesWritten =
@@ -246,6 +251,7 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     indexPages +
     detailCounts.published +
     detailCounts.unlisted +
+    studyStats.pagesWritten +
     accStats.pages +
     unionPages;
 

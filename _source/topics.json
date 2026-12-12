@@ -5,6 +5,7 @@
     { "id": "employment-stability", "label": "고용안정" },
     { "id": "bargaining-unit", "label": "교섭단위" },
     { "id": "labor-intensity", "label": "노동강도" },
+    { "id": "labor-dispute", "label": "노동쟁의" },
     { "id": "union-history", "label": "노조 역사" },
     { "id": "collective-bargaining", "label": "단체교섭" },
     { "id": "sick-leave", "label": "병가" },
@@ -19,6 +20,7 @@
     { "id": "retirement-pension", "label": "퇴직연금" },
     { "id": "average-wage", "label": "평균임금" },
     { "id": "meeting-minutes", "label": "회의록" },
+    { "id": "rest-time", "label": "휴게시간" },
     { "id": "db-dc", "label": "DB·DC" }
   ]
 }

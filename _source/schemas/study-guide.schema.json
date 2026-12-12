@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://yghnsim.github.io/union-portal/schema/study-guide.schema.json",
+  "title": "StudyGuideManifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "slug",
+    "route",
+    "parentKnowledgeId",
+    "preset",
+    "toolbarBrand",
+    "eyebrow",
+    "title",
+    "subtitle",
+    "metaItems",
+    "glossarySection",
+    "glossary"
+  ],
+  "properties": {
+    "slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "route": {
+      "type": "string",
+      "pattern": "^archive/study/[a-z0-9]+(?:-[a-z0-9]+)*\\.html$"
+    },
+    "parentKnowledgeId": {
+      "type": "string",
+      "pattern": "^knowledge:[a-z0-9]+(?:-[a-z0-9]+)*$"
+    },
+    "preset": {
+      "type": "string",
+      "enum": ["commentary", "guide"]
+    },
+    "robots": {
+      "type": "string",
+      "enum": ["noindex,nofollow", "noindex,follow"]
+    },
+    "toolbarBrand": {
+      "type": "string",
+      "minLength": 1
+    },
+    "eyebrow": {
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "subtitle": {
+      "type": "string",
+      "minLength": 1
+    },
+    "metaItems": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "glossarySection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title", "intro", "tocLabel", "searchPlaceholder", "categories"],
+      "properties": {
+        "title": { "type": "string", "minLength": 1 },
+        "intro": { "type": "string", "minLength": 1 },
+        "tocLabel": { "type": "string", "minLength": 1 },
+        "searchPlaceholder": { "type": "string", "minLength": 1 },
+        "categories": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "glossary": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z0-9]+(?:-[a-z0-9]+)*$": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["category", "term", "short"],
+          "properties": {
+            "category": { "type": "string", "minLength": 1 },
+            "term": { "type": "string", "minLength": 1 },
+            "hanja": { "type": "string" },
+            "short": { "type": "string", "minLength": 1 },
+            "detail": { "type": "string" }
+          }
+        }
+      }
+    },
+    "referenceIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["badge", "title", "groups"],
+      "properties": {
+        "badge": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "groups": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["heading", "items"],
+            "properties": {
+              "heading": { "type": "string", "minLength": 1 },
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string", "minLength": 1 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

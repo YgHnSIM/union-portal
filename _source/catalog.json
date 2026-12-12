@@ -30,6 +30,7 @@
         "complete": false
       },
       "relatedDocumentIds": [
+        "knowledge:labor-dispute-guideline-commentary",
         "notice:2025-performance-pay",
         "knowledge:retirement-benefit-db-dc-guide",
         "mom:202607"
@@ -439,6 +440,82 @@
         "notice:logistics-union-9-years"
       ],
       "displayOrder": 9,
+      "presentation": {
+        "print": {}
+      }
+    },
+    {
+      "id": "knowledge:labor-dispute-guideline-commentary",
+      "category": "knowledge",
+      "route": "archive/knowledge/labor-dispute-guideline-commentary.html",
+      "title": "'경영성과급 등 노동쟁의 대상 시행지침' 유감 — 개정 노조법 제2조 제5호 해설",
+      "summary": "『노동법률』 2026년 10월호·11월호에 수록된 평석을 바탕으로, 개정 노동조합법 제2조 제5호 시행 이후 고용노동부 시행지침이 기업이익 연동형 경영성과급과 사업경영상 결정을 교섭 입구에서 배제한 법리적 한계와 대안적 판단기준을 살펴봅니다.",
+      "dates": {
+        "publishedOn": "2026-12-11",
+        "modifiedOn": "2026-12-12",
+        "reviewedOn": "2026-12-12"
+      },
+      "workflow": {
+        "status": "reviewed",
+        "visibility": "public"
+      },
+      "topicIds": [
+        "labor-dispute",
+        "collective-bargaining",
+        "performance-pay",
+        "employment-stability"
+      ],
+      "evidence": {
+        "count": 6,
+        "note": "『노동법률』 2026년 10월호·11월호 수록 평석 원문과 개정 노동조합법 제2조 제5호·고용노동부 시행지침·2026년 대법원 판결 대조",
+        "noteVisibility": "public",
+        "sourceIds": [],
+        "complete": false
+      },
+      "relatedDocumentIds": [
+        "knowledge:performance-bonus-average-wage-analysis",
+        "knowledge:principal-employer-bargaining-video-analysis",
+        "statement:성명서_20261124"
+      ],
+      "displayOrder": 2,
+      "presentation": {
+        "print": {}
+      }
+    },
+    {
+      "id": "knowledge:rest-time-cba-art38-strategy",
+      "category": "knowledge",
+      "route": "archive/knowledge/rest-time-cba-art38-strategy.html",
+      "title": "근로기준법상 휴게시간의 이해와 단체협약 제38조 개정 전략",
+      "summary": "2026년 12월 10일 시행 개정 근로기준법 제54조(4시간 근무 시 휴게시간 선택권)와 시간단위 연차유급휴가를 바탕으로, 물류사업소 근무조별 휴게 실태와 단체협약 제38조 개정 요구안(Plan A·B)의 핵심을 정리합니다.",
+      "dates": {
+        "publishedOn": "2026-12-12",
+        "modifiedOn": "2026-12-12",
+        "reviewedOn": "2026-12-12"
+      },
+      "workflow": {
+        "status": "reviewed",
+        "visibility": "public"
+      },
+      "topicIds": [
+        "rest-time",
+        "health-rights",
+        "collective-bargaining",
+        "labor-intensity"
+      ],
+      "evidence": {
+        "count": 12,
+        "note": "2026.12.10. 시행 개정 근로기준법(법률 제21784호), 대법원 판례·행정해석 및 물류사업소 근무조별 휴게 실태·단체협약 제38조 개정안 대조",
+        "noteVisibility": "public",
+        "sourceIds": [],
+        "complete": false
+      },
+      "relatedDocumentIds": [
+        "statement:연차휴가_금지조치_규탄_성명서",
+        "newsletter:202610_대법원_연차휴가_현장소식지",
+        "statement:성명서_202607"
+      ],
+      "displayOrder": 1,
       "presentation": {
         "print": {}
       }
