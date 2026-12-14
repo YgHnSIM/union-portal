@@ -281,6 +281,37 @@ export async function runPrivacyAudit(options: {
     }
   }
 
+  // 5. Audit standalone precedent HTML pages (_source/precedents/*.html) strictly (zero PII allowed)
+  const precedentsDir = path.join(projectRoot, '_source', 'precedents');
+  let precedentFiles: string[] = [];
+  try {
+    precedentFiles = (await fs.readdir(precedentsDir, { withFileTypes: true }))
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.html'))
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b, 'en'));
+  } catch {
+    precedentFiles = [];
+  }
+  for (const fname of precedentFiles) {
+    const absFile = path.join(precedentsDir, fname);
+    const rawText = await fs.readFile(absFile, 'utf8');
+    documentsAudited += 1;
+    const findings = auditDocumentPrivacy(
+      { category: 'precedent', isHtml: true, allowHistoricalOfficials: false },
+      rawText,
+      zeroOfficialBundle,
+    );
+    if (findings.length > 0) {
+      documentFindings.push({
+        docId: `precedent:${fname.slice(0, -'.html'.length)}`,
+        file: `_source/precedents/${fname}`,
+        category: 'precedent',
+        visibility: 'unlisted',
+        findings,
+      });
+    }
+  }
+
   return {
     publicFilesScanned,
     publicLedgerErrors,

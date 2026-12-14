@@ -134,5 +134,5 @@ Match [`_source/knowledge/fixed-term-priority-hiring-analysis.html`](../../../_s
 
 1. **`1. 학습자료 안내`**: 2–3 concise context paragraphs + `.study-launch-callout` linking `href="../study/<slug>.html"` via `<a class="study-launch-btn">인터랙티브 학습자료 열기 →</a>`.
 2. **`2. 핵심 쟁점 한눈에 보기`**: 4-card `2×2 .insight-grid` distilling core takeaways.
-3. **`3. 주요 내용 구성`**: `.chapter-list` mapping Parts 0–7 plus at most one concise `.post-table` comparison (keep full prose and SVG diagrams inside the study guide).
-4. **`4. 근거와 참고`**: `.source-list` + `.study-launch-inline` secondary button linking `href="../study/<slug>.html"`.
+3. **`3. 주요 내용 구성`**: `.chapter-list` mapping Parts 0–7 plus at most one concise `.post-table` comparison (keep full prose and SVG diagrams inside the study guide). When the guide is a union-authored bargaining proposal or draft clause (e.g., CBA amendment text), you may insert a dedicated draft section before **`근거와 참고`** so readers landing on `/archive/knowledge/` can inspect the draft text directly.
+4. **`4. 근거와 참고`** (or `5.` when a draft section is inserted): `.source-list` + `.study-launch-inline` secondary button linking `href="../study/<slug>.html"`.

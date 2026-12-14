@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <meta name="robots" content="noindex,follow" />
+  <script>
+    (function () {
+      try {
+        var scheme = localStorage.getItem("color-scheme");
+        var meta = document.querySelector('meta[name="color-scheme"]');
+        if (scheme === "light" || scheme === "dark") {
+          if (meta) meta.content = scheme;
+          document.documentElement.dataset.theme = scheme;
+        } else {
+          if (meta) meta.content = "light dark";
+          var sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+          document.documentElement.dataset.theme = sysDark ? "dark" : "light";
+        }
+      } catch (_) {}
+    })();
+  </script>
+  <title>대법원 2020. 8. 20. 선고 2019다14110 판결 — 상고이유 제2점 (휴게시간의 근로시간 인정 여부)</title>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet" />
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-page: light-dark(#faf8f5, #161513);
+      --bg-card: light-dark(#ffffff, #201e1b);
+      --bg-subtle: light-dark(#f3efe8, #272420);
+      --bg-accent: light-dark(#edf2f8, #1c2838);
+      --border-color: light-dark(#e4ded3, #35312b);
+      --border-accent: light-dark(#bfd0e6, #2f4766);
+      --text-primary: light-dark(#1d1c1a, #ede9e0);
+      --text-secondary: light-dark(#4e4a44, #b5aea2);
+      --text-muted: light-dark(#726c63, #8f887d);
+      --primary: light-dark(#1d3a5f, #8eb6e8);
+      --primary-dark: light-dark(#1d3a5f, #8eb6e8);
+      --badge-bg: light-dark(#edf2f8, #1c2838);
+      --badge-text: light-dark(#1d3a5f, #8eb6e8);
+
+      --shadow-card: light-dark(0 4px 24px rgba(29, 28, 26, 0.07), 0 8px 28px rgba(0, 0, 0, 0.45));
+      --header-grad-start: light-dark(#152b47, #152233);
+      --header-grad-end: light-dark(#1d3a5f, #1e3554);
+      --header-ink: light-dark(#faf8f5, #ede9e0);
+      --header-subtitle: light-dark(#d9e4f2, #bfd0e6);
+      --header-badge-bg: rgba(255, 255, 255, 0.16);
+      --header-badge-ink: #faf8f5;
+
+      --slot-break-bg: light-dark(#fcf6ea, #312718);
+      --slot-break-border: light-dark(#e8d3ab, #5a4626);
+      --slot-break-ink: light-dark(#8f5b14, #e5b769);
+
+      --slot-lunch-bg: light-dark(#edf2f8, #1c2838);
+      --slot-lunch-border: light-dark(#bfd0e6, #2f4766);
+      --slot-lunch-ink: light-dark(#1d3a5f, #8eb6e8);
+
+      --conclusion-bg: light-dark(#eef6f3, #1a2d26);
+      --conclusion-border: light-dark(#bddbd0, #2e5346);
+      --conclusion-accent: light-dark(#275948, #7cc7ad);
+      --conclusion-ink: light-dark(#1c4235, #c8e9dc);
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="dark"]),
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+    }
+
+    :root:has(> head > meta[name="color-scheme"][content="light"]),
+    :root[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "맑은 고딕", -apple-system, BlinkMacSystemFont, sans-serif;
+      background-color: var(--bg-page);
+      color: var(--text-primary);
+      line-height: 1.75;
+      font-size: 16px;
+      padding: 1.75rem 1.25rem 2.5rem;
+      word-break: keep-all;
+    }
+
+    .back-nav {
+      max-width: 860px;
+      margin: 0 auto 0.9rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.75rem;
+      font-size: 0.85rem;
+    }
+
+    .back-nav a {
+      display: inline-flex;
+      align-items: center;
+      padding: 0.35rem 0.8rem;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 999px;
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 600;
+      transition: background-color 140ms ease, border-color 140ms ease;
+    }
+
+    .back-nav a:hover {
+      background: var(--bg-accent);
+      border-color: var(--border-accent);
+    }
+
+    .container {
+      max-width: 860px;
+      margin: 0 auto;
+      background: var(--bg-card);
+      border-radius: 14px;
+      box-shadow: var(--shadow-card);
+      border: 1px solid var(--border-color);
+      overflow: hidden;
+    }
+
+    header.doc-header {
+      background: linear-gradient(135deg, var(--header-grad-start) 0%, var(--header-grad-end) 100%);
+      color: var(--header-ink);
+      padding: 2.25rem 2.5rem;
+    }
+
+    .doc-badge {
+      display: inline-block;
+      background: var(--header-badge-bg);
+      color: var(--header-badge-ink);
+      font-size: 0.82rem;
+      font-weight: 600;
+      padding: 0.25rem 0.75rem;
+      border-radius: 999px;
+      margin-bottom: 0.75rem;
+      letter-spacing: 0.02em;
+    }
+
+    header.doc-header h1 {
+      font-size: 1.55rem;
+      font-weight: 700;
+      line-height: 1.4;
+      margin-bottom: 0.4rem;
+    }
+
+    header.doc-header p.subtitle {
+      font-size: 0.95rem;
+      color: var(--header-subtitle);
+      font-weight: 400;
+    }
+
+    .meta-box {
+      background: var(--bg-subtle);
+      border-bottom: 1px solid var(--border-color);
+      padding: 1.25rem 2.5rem;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 0.85rem 1.5rem;
+      font-size: 0.9rem;
+    }
+
+    .meta-item {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .meta-label {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 0.15rem;
+    }
+
+    .meta-value {
+      color: var(--text-primary);
+      font-weight: 500;
+    }
+
+    main {
+      padding: 2.25rem 2.5rem 2.75rem;
+    }
+
+    .toc-bar {
+      background: var(--bg-accent);
+      border: 1px solid var(--border-accent);
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
+      margin-bottom: 2.25rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.6rem 1.2rem;
+      font-size: 0.9rem;
+    }
+
+    .toc-title {
+      font-weight: 700;
+      color: var(--primary-dark);
+      margin-right: 0.25rem;
+    }
+
+    .toc-bar a {
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 500;
+    }
+
+    .toc-bar a:hover {
+      text-decoration: underline;
+    }
+
+    section.issue-section {
+      margin-bottom: 2.5rem;
+    }
+
+    section.issue-section:last-child {
+      margin-bottom: 0;
+    }
+
+    h2.section-title {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-size: 1.2rem;
+      font-weight: 700;
+      color: var(--primary-dark);
+      padding-bottom: 0.65rem;
+      border-bottom: 2px solid var(--border-color);
+      margin-bottom: 1.25rem;
+    }
+
+    .section-tag {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 28px;
+      background: var(--badge-bg);
+      color: var(--badge-text);
+      font-size: 0.95rem;
+      font-weight: 700;
+      border-radius: 7px;
+      flex-shrink: 0;
+    }
+
+    p.body-text {
+      margin-bottom: 1rem;
+      color: var(--text-primary);
+      text-align: justify;
+    }
+
+    .legal-principle {
+      background: var(--bg-subtle);
+      border-left: 4px solid var(--primary);
+      padding: 1.2rem 1.4rem;
+      border-radius: 0 8px 8px 0;
+      margin-bottom: 1rem;
+    }
+
+    .case-ref {
+      display: inline-block;
+      margin-top: 0.4rem;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .numbered-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .numbered-item {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 1.15rem 1.35rem;
+      display: flex;
+      gap: 0.9rem;
+      align-items: flex-start;
+    }
+
+    .item-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 26px;
+      height: 26px;
+      background: var(--bg-subtle);
+      color: var(--primary-dark);
+      font-weight: 700;
+      font-size: 0.88rem;
+      border-radius: 6px;
+      margin-top: 0.15rem;
+    }
+
+    .item-content {
+      flex: 1;
+    }
+
+    .schedule-card {
+      margin-top: 0.85rem;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 0.95rem 1.1rem;
+      font-size: 0.92rem;
+    }
+
+    .schedule-card h4 {
+      font-size: 0.9rem;
+      font-weight: 700;
+      color: var(--primary-dark);
+      margin-bottom: 0.5rem;
+    }
+
+    .schedule-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      gap: 0.5rem;
+    }
+
+    .slot {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 0.45rem 0.65rem;
+      font-size: 0.84rem;
+    }
+
+    .slot.break {
+      background: var(--slot-break-bg);
+      border-color: var(--slot-break-border);
+      color: var(--slot-break-ink);
+      font-weight: 600;
+    }
+
+    .slot.lunch {
+      background: var(--slot-lunch-bg);
+      border-color: var(--slot-lunch-border);
+      color: var(--slot-lunch-ink);
+      font-weight: 600;
+    }
+
+    .conclusion-box {
+      background: var(--conclusion-bg);
+      border: 1px solid var(--conclusion-border);
+      border-left: 4px solid var(--conclusion-accent);
+      border-radius: 0 10px 10px 0;
+      padding: 1.25rem 1.4rem;
+      color: var(--conclusion-ink);
+      font-weight: 500;
+    }
+
+    footer.doc-footer {
+      background: var(--bg-subtle);
+      border-top: 1px solid var(--border-color);
+      padding: 1.25rem 2.5rem;
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    @media (max-width: 640px) {
+      body {
+        padding: 1rem 0.65rem;
+        font-size: 15px;
+      }
+      header.doc-header, .meta-box, main, footer.doc-footer {
+        padding-left: 1.25rem;
+        padding-right: 1.25rem;
+      }
+      header.doc-header h1 {
+        font-size: 1.3rem;
+      }
+    }
+
+    @media print {
+      :root {
+        color-scheme: light !important;
+        --bg-page: #ffffff;
+        --bg-card: #ffffff;
+        --bg-subtle: #f5f5f5;
+        --bg-accent: #f0f4f8;
+        --border-color: #cccccc;
+        --border-accent: #bfd0e6;
+        --text-primary: #111111;
+        --text-secondary: #333333;
+        --text-muted: #555555;
+        --primary: #1a3355;
+        --primary-dark: #1a3355;
+        --badge-bg: #f0f4f8;
+        --badge-text: #1a3355;
+        --header-grad-start: #1a3355;
+        --header-grad-end: #1a3355;
+        --header-ink: #ffffff;
+        --header-subtitle: #e2ebf5;
+        --header-badge-bg: rgba(255, 255, 255, 0.18);
+        --header-badge-ink: #ffffff;
+        --slot-break-bg: #faf4e6;
+        --slot-break-border: #d9c398;
+        --slot-break-ink: #784c0e;
+        --slot-lunch-bg: #f0f4f8;
+        --slot-lunch-border: #bfd0e6;
+        --slot-lunch-ink: #1a3355;
+        --conclusion-bg: #eef5f2;
+        --conclusion-border: #bddbd0;
+        --conclusion-accent: #1f4c3d;
+        --conclusion-ink: #111111;
+      }
+      body {
+        background: #ffffff;
+        padding: 0;
+      }
+      .back-nav,
+      .toc-bar {
+        display: none;
+      }
+      .container {
+        box-shadow: none;
+        border: none;
+      }
+      header.doc-header {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .numbered-item,
+      .legal-principle,
+      .conclusion-box,
+      .schedule-card {
+        break-inside: avoid;
+      }
+    }
+  </style>
+</head>
+<body>
+  <nav class="back-nav" aria-label="관련 자료로 돌아가기">
+    <a href="../knowledge/rest-time-cba-art38-strategy.html">← 지식 해설</a>
+    <a href="../study/rest-time-cba-art38-strategy.html#part-3">← 휴게시간 학습자료</a>
+  </nav>
+
+  <div class="container">
+    <header class="doc-header">
+      <span class="doc-badge">대법원 제1부 판결 발췌 · 상고이유 제2점</span>
+      <h1>2. 상고이유 제2점에 관한 판단</h1>
+      <p class="subtitle">생산직 근로자의 중간 휴게시간(10분·15분)이 근로기준법상 근로시간에 해당하는지 여부</p>
+    </header>
+
+    <div class="meta-box">
+      <div class="meta-item">
+        <span class="meta-label">사건번호</span>
+        <span class="meta-value">대법원 2019다14110, 14127·14134·14141(병합) 임금</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">선고일자</span>
+        <span class="meta-value">2020. 8. 20. (원심: 서울고등법원 2017나28858 등)</span>
+      </div>
+      <div class="meta-item">
+        <span class="meta-label">당사자</span>
+        <span class="meta-value">원고(피상고인) 별지 원고 명단 / 피고(상고인) 기아자동차㈜</span>
+      </div>
+    </div>
+
+    <main>
+      <nav class="toc-bar" aria-label="목차">
+        <span class="toc-title">항목 바로가기</span>
+        <a href="#sec-ga">가. 판단 법리</a>
+        <a href="#sec-na">나. 원심 인정 사실</a>
+        <a href="#sec-da">다. 원심의 구체적 판단</a>
+        <a href="#sec-ra">라. 대법원의 결론</a>
+      </nav>
+
+      <!-- 가. 판단 법리 -->
+      <section id="sec-ga" class="issue-section">
+        <h2 class="section-title">
+          <span class="section-tag">가</span>
+          근로시간과 휴게시간의 구분 기준 (판단 법리)
+        </h2>
+        <div class="legal-principle">
+          <p class="body-text">
+            근로시간이란 근로자가 사용자의 지휘·감독을 받으면서 근로계약에 따른 근로를 제공하는 시간 즉 실근로시간을 말하고, 휴게시간이란 근로시간 도중에 사용자의 지휘·감독으로부터 해방되어 근로자가 자유로이 이용할 수 있는 시간을 말한다. 따라서 근로자가 작업시간 도중에 실제로 작업에 종사하지 않은 대기시간이나 휴식·수면시간이라 하더라도 근로자에게 자유로운 이용이 보장된 것이 아니라 실질적으로 사용자의 지휘·감독을 받고 있는 시간이라면 근로시간에 포함된다고 보아야 한다.
+          </p>
+          <p class="body-text" style="margin-bottom: 0;">
+            근로계약에서 정한 휴식시간이나 수면시간이 근로시간에 속하는지 휴게시간에 속하는지는 특정 업종이나 업무의 종류에 따라 일률적으로 판단할 것이 아니다. 이는 근로계약의 내용이나 해당 사업장에 적용되는 취업규칙과 단체협약의 규정, 근로자가 제공하는 업무의 내용과 해당 사업장에서의 구체적 업무 방식, 휴게 중인 근로자에 대한 사용자의 간섭이나 감독 여부, 자유롭게 이용할 수 있는 휴게 장소의 구비 여부, 그 밖에 근로자의 실질적 휴식을 방해하거나 사용자의 지휘·감독을 인정할 만한 사정이 있는지와 그 정도 등 여러 사정을 종합하여 개별 사안에 따라 구체적으로 판단하여야 한다.
+          </p>
+          <span class="case-ref">(대법원 2017. 12. 5. 선고 2014다74254 판결 등 참조)</span>
+        </div>
+      </section>
+
+      <!-- 나. 원심 인정 사실 -->
+      <section id="sec-na" class="issue-section">
+        <h2 class="section-title">
+          <span class="section-tag">나</span>
+          원심이 적법하게 인정한 사실관계
+        </h2>
+        <p class="body-text">원심은 적법하게 채택한 증거에 의하여 다음과 같은 사실을 인정하였다.</p>
+
+        <ol class="numbered-list">
+          <li class="numbered-item">
+            <span class="item-num">1</span>
+            <div class="item-content">
+              단체협약에 따르면, 노동시간은 중식시간을 제외하고 1일 8시간, 1주일에 40시간을 기준으로 하고, 여기에는 실제 작업시간뿐만 아니라 작업 준비시간, 청소, 교육 등이 포함된다. 또한 단체협약은 휴게시간에 관하여, 근무 시 중간 휴게시간은 2시간마다 10분간의 휴게시간을 갖되, 야간근무 시에는 15분간의 휴게시간을 가지고, 일일 작업시간이 8시간일 경우 식사시간은 1시간으로 한다고 정하고 있다.
+            </div>
+          </li>
+
+          <li class="numbered-item">
+            <span class="item-num">2</span>
+            <div class="item-content">
+              근태관리규정에 따르면, 소정근무시간은 중식시간을 제외하고 1일 8시간, 주 40시간을 원칙으로 한다. 또한 근태관리규정은 휴게시간에 관하여, 생산직에 대하여 2시간마다 10분간의 중간 휴게시간을 부여하되, 야간정규근무 시 15분간의 휴게시간을 부여하고, 일일 작업시간이 8시간일 경우 식사시간은 1시간으로 하며, 연장근로시간이 2시간 이상일 경우 15분의 휴게시간을 부여한다고 정하고 있다.
+            </div>
+          </li>
+
+          <li class="numbered-item">
+            <span class="item-num">3</span>
+            <div class="item-content">
+              피고는 2013. 2.까지 생산직 근로자의 근무형태를 이른바 <strong>'10+10제'</strong> [생산직 근로자가 2교대로 나뉘어 각각 10시간(= 정규근무시간 8시간 + 연장근무시간 2시간)씩 근로하는 형태]로 운영하였다.
+            </div>
+          </li>
+
+          <li class="numbered-item">
+            <span class="item-num">4</span>
+            <div class="item-content">
+              1조의 정규근무시간은 2시간 근무(08:30~10:30), 10분 휴게(10:30~10:40), 1시간 50분 근무(10:40~12:30), 중식(12:30~13:30), 2시간 근무(13:30~15:30), 10분 휴게(15:30~15:40), 1시간 50분 근무(15:40~17:30)하는 형태로 이루어진다. 이어서 1조의 연장근무시간은 2시간으로, 15분 휴게(17:30~17:45), 1시간 45분 근무(17:45~19:30)의 형태로 이루어진다.
+              <div class="schedule-card">
+                <h4>1조 근무시간 구성 요약 (08:30 ~ 19:30)</h4>
+                <div class="schedule-grid">
+                  <div class="slot">08:30~10:30<br />근무 (2시간)</div>
+                  <div class="slot break">10:30~10:40<br />휴게 (10분)</div>
+                  <div class="slot">10:40~12:30<br />근무 (1시간 50분)</div>
+                  <div class="slot lunch">12:30~13:30<br />중식 (1시간)</div>
+                  <div class="slot">13:30~15:30<br />근무 (2시간)</div>
+                  <div class="slot break">15:30~15:40<br />휴게 (10분)</div>
+                  <div class="slot">15:40~17:30<br />근무 (1시간 50분)</div>
+                  <div class="slot break">17:30~17:45<br />연장 휴게 (15분)</div>
+                  <div class="slot">17:45~19:30<br />연장 근무 (1시간 45분)</div>
+                </div>
+              </div>
+            </div>
+          </li>
+
+          <li class="numbered-item">
+            <span class="item-num">5</span>
+            <div class="item-content">
+              2조의 정규근무시간과 연장근무시간은 1조와 그 구성이 동일하다. 1조의 정규근무시간과 다른 점은 최초 시업시각이 <strong>20:30</strong>이고, 정규근무시간 내 휴게시간이 각 10분이 아니라 <strong>각 15분</strong>이라는 점이다. 연장근무시간 내 휴게시간은 1조와 동일하게 15분이다.
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <!-- 다. 원심의 구체적 판단 -->
+      <section id="sec-da" class="issue-section">
+        <h2 class="section-title">
+          <span class="section-tag">다</span>
+          원심의 판단 (중간 휴게시간의 근로시간 인정 근거)
+        </h2>
+        <p class="body-text">
+          원심은 위와 같은 사실을 전제로 아래와 같은 사정 등을 들어 단체협약과 근태관리규정에서 휴게시간으로 분류된 정규근무시간 및 연장근무시간 내 각 10분 또는 15분을 근로시간으로 보는 것이 타당하다고 판단하였다.
+        </p>
+
+        <ol class="numbered-list">
+          <li class="numbered-item">
+            <span class="item-num">1</span>
+            <div class="item-content">
+              단체협약과 근태관리규정은 1일 소정근로시간을 8시간(중식시간 제외)으로 정하고 있다. 정규근무시간 중 중식시간을 제외한 나머지 시간이 8시간인 점에서, 단체협약과 근태관리규정은 '휴게시간'으로 책정된 시간 역시 근로시간인 것을 전제로 한다. 그리고 근태관리규정은 정해진 시업시각 이전에 출근하여 시업시각부터 종업시각까지 특별한 변동 없이 소정근로시간(8시간)을 근무한 경우 정상으로 처리한다고 정하고 있다.
+            </div>
+          </li>
+
+          <li class="numbered-item">
+            <span class="item-num">2</span>
+            <div class="item-content">
+              피고는 오랫동안 실제로 생산직 근로자가 시업시각 이전에 출근하여 종업시각까지 근무한 경우 정규근무시간 내 휴게시간의 이용과 관계없이 1일 8시간 근무한 것('정상')으로 근태 처리해 왔다. 또한, 정규근무시간 및 연장근무시간 내 휴게시간의 이용과 관계없이 생산직 근로자의 연장·야간·휴일근로시간에서 이를 공제하지 않았다.
+            </div>
+          </li>
+
+          <li class="numbered-item">
+            <span class="item-num">3</span>
+            <div class="item-content">
+              위와 같은 단체협약·근태관리규정의 내용, 피고의 근태처리 결과 등은 생산직 근로자의 휴게시간 이용 현황과 그 본질을 반영한 결과이다. 노사 양측은 명시적·묵시적 합의하에 생산직 근로자의 휴게시간을 근로시간으로 인정하였고 오랫동안 이를 유지하였다.
+            </div>
+          </li>
+
+          <li class="numbered-item">
+            <span class="item-num">4</span>
+            <div class="item-content">
+              한편 생산직 근로자가 약 2시간씩 제공하는 근로시간 중간중간에 부여받은 10분 또는 15분의 짧은 휴게시간은 피고 회사의 자동차 생산공장의 규모, 작업 특성, 한꺼번에 휴게시간을 부여받는 생산직 근로자의 인원수 등을 고려할 때, 이를 자유롭게 이용하는 데 근본적으로 한계가 있을 수밖에 없다.
+            </div>
+          </li>
+
+          <li class="numbered-item">
+            <span class="item-num">5</span>
+            <div class="item-content">
+              위와 같은 휴게시간은 생산직 근로자가 기본적인 생리현상을 해결하는 데 필요한 최소한의 시간이거나, 피고의 사업장 내 안전보건 및 효율적 생산을 위하여 작업중단 및 생산장비의 운행 중지와 정비 등에 필요한 시간으로도 볼 수 있다. 생산 업무에 종사하는 근로자에 대해서는 일반직·영업직·기술직 근로자와 달리 근로시간 중간에 작업 중단 시간을 구체적으로 설정한 것이고, 이는 다음 근로를 위한 대기시간 또는 준비시간으로 보는 것이 타당하다.
+            </div>
+          </li>
+        </ol>
+      </section>
+
+      <!-- 라. 대법원의 결론 -->
+      <section id="sec-ra" class="issue-section">
+        <h2 class="section-title">
+          <span class="section-tag">라</span>
+          대법원의 결론 (상고기각)
+        </h2>
+        <div class="conclusion-box">
+          원심판결 이유를 앞에서 본 법리와 기록에 비추어 살펴보면 위와 같은 원심의 판단에 상고이유 주장과 같이 근로시간과 휴게시간의 구분에 관한 법리를 오해하여 판결 결과에 영향을 미치거나, 논리와 경험의 법칙을 위반하여 자유심증주의의 한계를 벗어나는 등의 잘못이 없다.
+        </div>
+      </section>
+    </main>
+
+    <footer class="doc-footer">
+      <span>출처: 대법원 2020. 8. 20. 선고 2019다14110 판결문 (pp. 3–7)</span>
+      <span>재판장 대법관 이기택 · 대법관 권순일 · 대법관 박정화 · 주심 대법관 김선수</span>
+    </footer>
+  </div>
+</body>
+</html>

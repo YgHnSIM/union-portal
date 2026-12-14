@@ -91,6 +91,23 @@ ${entries}
   writeOutFile(outDir, 'sitemap.xml', xml);
 }
 
+function copyStandalonePrecedents(projectRoot: string, outDir: string): number {
+  const srcDir = path.join(projectRoot, '_source', 'precedents');
+  if (!fs.existsSync(srcDir)) return 0;
+
+  const files = fs
+    .readdirSync(srcDir, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith('.html'))
+    .map((entry) => entry.name)
+    .sort((a, b) => a.localeCompare(b, 'en'));
+
+  for (const fname of files) {
+    const html = fs.readFileSync(path.join(srcDir, fname), 'utf8').replace(/^\uFEFF/, '');
+    writeOutFile(outDir, `archive/precedents/${fname}`, html);
+  }
+  return files.length;
+}
+
 export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteResult> {
   const projectRoot = path.resolve(options.projectRoot);
   const outDir = path.resolve(options.outDir ?? path.join(projectRoot, '_site'));
@@ -193,6 +210,7 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     warnings,
   );
   const studyStats = buildStudyGuidePages(projectRoot, outDir, graph, assets, baseUrl);
+  const precedentPages = copyStandalonePrecedents(projectRoot, outDir);
 
   // 3. Accounting Pages
   const accStats = buildAccountingPages(
@@ -252,6 +270,7 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     detailCounts.published +
     detailCounts.unlisted +
     studyStats.pagesWritten +
+    precedentPages +
     accStats.pages +
     unionPages;
 

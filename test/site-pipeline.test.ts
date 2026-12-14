@@ -914,3 +914,75 @@ test('학습자료 빌드·sitemap/noindex 계약 및 4종 구조 검증 게이�
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sitemap 제외 및 validateSite 검증을 확인한다', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-precedents-'));
+  try {
+    await createSiteFixture(tmpDir);
+
+    const precedentsDir = path.join(tmpDir, '_source', 'precedents');
+    await fs.mkdir(precedentsDir, { recursive: true });
+    const rawPrecedentHtml = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex,follow" />
+  <title>대법원 샘플 판결 발췌</title>
+</head>
+<body>
+  <nav class="back-nav"><a href="../notice/md_notice_2026.html">← 공지 돌아가기</a></nav>
+  <div class="container">
+    <header class="doc-header"><h1>샘플 판결 요지</h1></header>
+    <main><p>근로시간과 휴게시간의 구분 기준에 관한 샘플 판결 발췌입니다.</p></main>
+  </div>
+</body>
+</html>
+`;
+    await fs.writeFile(
+      path.join(precedentsDir, 'sample-precedent.html'),
+      rawPrecedentHtml,
+      'utf8',
+    );
+
+    const buildRes = await buildSite({ projectRoot: tmpDir, currentYm: '2026-05' });
+    assert.ok(buildRes.pagesWritten > 0);
+
+    const builtPath = path.join(tmpDir, '_site', 'archive', 'precedents', 'sample-precedent.html');
+    const builtHtml = await fs.readFile(builtPath, 'utf8');
+    assert.equal(builtHtml, rawPrecedentHtml);
+    assert.ok(!builtHtml.includes('site-header'), '독립 판례 HTML은 포털 셸로 감싸지지 않아야 합니다.');
+
+    const sitemap = await fs.readFile(path.join(tmpDir, '_site', 'sitemap.xml'), 'utf8');
+    assert.ok(!sitemap.includes('sample-precedent.html'), '독립 판례 HTML은 sitemap.xml에서 제외되어야 합니다.');
+
+    const valPass = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(valPass.ok, true, `validateSite failed: ${valPass.errors.join('; ')}`);
+
+    // Inject masked person name into built standalone precedent -> MUST fail validateSite privacy check
+    await fs.writeFile(
+      builtPath,
+      builtHtml.replace('</main>', '<p>김철수 참고</p></main>'),
+      'utf8',
+    );
+    const valFailPii = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(valFailPii.ok, false);
+    assert.ok(
+      valFailPii.errors.some(
+        (e) => e.includes('archive/precedents/sample-precedent.html') && e.includes('김*수'),
+      ),
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});

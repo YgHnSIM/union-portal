@@ -5431,6 +5431,201 @@
     text-align: left;
   }
 
+  /* Collective Bargaining Agreement (CBA) Draft Accordion (.cba-draft-*) */
+  .cba-draft-group {
+    display: grid;
+    gap: 1rem;
+    margin: 1.35rem 0 1.5rem;
+  }
+
+  .cba-draft-details {
+    border: 1px solid #111111;
+    border-top: 3px solid #12354e;
+    background-color: #ffffff;
+    word-break: keep-all;
+  }
+
+  .cba-draft-details--alt {
+    border-top-color: #8f351e;
+  }
+
+  .cba-draft-summary {
+    list-style: none;
+    cursor: pointer;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.7rem;
+    padding: 0.95rem 1.15rem;
+    background-color: #f4f7fa;
+    color: #0d1b2a;
+    font-size: calc(15.5px * var(--font-scale));
+    line-height: 1.5;
+  }
+
+  .cba-draft-details--alt > .cba-draft-summary {
+    background-color: #fbf3f0;
+  }
+
+  .cba-draft-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .cba-draft-summary::before {
+    content: "";
+    inline-size: 0.55em;
+    block-size: 0.55em;
+    flex-shrink: 0;
+    border-inline-end: 2px solid currentColor;
+    border-block-end: 2px solid currentColor;
+    transform: rotate(-45deg);
+    margin-inline-end: 0.15rem;
+  }
+
+  .cba-draft-details[open] > .cba-draft-summary::before {
+    transform: rotate(45deg);
+    margin-block-end: 0.15em;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .cba-draft-summary::before {
+      transition: transform 0.2s ease;
+    }
+  }
+
+  .cba-draft-summary:hover,
+  .cba-draft-summary:focus-visible {
+    background-color: #e8f0f6;
+  }
+
+  .cba-draft-details--alt > .cba-draft-summary:hover,
+  .cba-draft-details--alt > .cba-draft-summary:focus-visible {
+    background-color: #f6e6e0;
+  }
+
+  .cba-draft-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.16rem 0.55rem;
+    border-radius: 3px;
+    background-color: #12354e;
+    color: #ffffff;
+    font-size: calc(12.5px * var(--font-scale));
+    font-weight: 700;
+    line-height: 1.35;
+    white-space: nowrap;
+  }
+
+  .cba-draft-badge--alt {
+    background-color: #8f351e;
+  }
+
+  .cba-draft-title {
+    font-weight: 800;
+    color: #0d1b2a;
+    flex: 1 1 240px;
+  }
+
+  .cba-draft-details::details-content {
+    interpolate-size: allow-keywords;
+    overflow: clip;
+    contain: layout;
+  }
+
+  .cba-draft-details:not([open])::details-content {
+    block-size: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .cba-draft-details::details-content {
+      transition: block-size 0.26s ease-in-out, content-visibility 0.26s ease-in-out, display 0.26s ease-in-out;
+      transition-behavior: allow-discrete;
+    }
+  }
+
+  .cba-draft-body {
+    border-top: 1px solid #d9d9d9;
+    padding: 1.15rem 1.25rem 1.25rem;
+    font-size: calc(14.8px * var(--font-scale));
+    line-height: 1.78;
+    color: #1e242b;
+  }
+
+  .cba-article-heading {
+    margin: 0 0 0.85rem;
+    padding: 0.45rem 0.75rem;
+    border-left: 4px solid #12354e;
+    background-color: #f4f7fa;
+    font-size: calc(15px * var(--font-scale));
+    font-weight: 800;
+    color: #0d1b2a;
+  }
+
+  .cba-draft-details--alt .cba-article-heading {
+    border-left-color: #8f351e;
+    background-color: #fbf3f0;
+  }
+
+  .cba-article-heading--sub {
+    margin-top: 1.35rem;
+    border-left-color: #275948;
+    background-color: #eef6f3;
+  }
+
+  .cba-draft-details--alt .cba-article-heading--sub {
+    border-left-color: #275948;
+    background-color: #eef6f3;
+  }
+
+  .cba-clause-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.65rem;
+  }
+
+  .cba-clause-list > li {
+    padding-bottom: 0.65rem;
+    border-bottom: 1px dashed #dcdcdc;
+  }
+
+  .cba-clause-list > li:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .cba-clause-list--bullet {
+    list-style: disc;
+    padding-inline-start: 1.25rem;
+  }
+
+  .cba-sub-list {
+    list-style: none;
+    margin: 0.45rem 0 0;
+    padding-inline-start: 1.15rem;
+    display: grid;
+    gap: 0.45rem;
+  }
+
+  .cba-item-list {
+    list-style: none;
+    margin: 0.35rem 0 0;
+    padding-inline-start: 1.15rem;
+    display: grid;
+    gap: 0.3rem;
+    font-size: calc(14.2px * var(--font-scale));
+    color: #2a333d;
+  }
+
+  .cba-highlight {
+    background-color: #fef3c7;
+    color: #0d1b2a;
+    padding: 0.05em 0.25em;
+    border-radius: 2px;
+    font-weight: 700;
+  }
+
   /* Official Statement Light-Only Sheet (.statement-container.print-light-surface) */
   .statement-container.print-light-surface {
     --statement-brand-mark-size: 64px;
@@ -8562,9 +8757,36 @@
     .study-launch-inline {
       display: none !important;
     }
+
+    .cba-draft-details::details-content {
+      display: block !important;
+      content-visibility: visible !important;
+      block-size: auto !important;
+    }
+
+    .cba-draft-details {
+      break-inside: auto;
+    }
+
+    .cba-clause-list > li {
+      break-inside: avoid;
+    }
   }
 
   @media (max-width: 720px) {
+    .cba-draft-summary {
+      padding: 0.85rem 0.95rem;
+    }
+
+    .cba-draft-body {
+      padding: 0.95rem 0.95rem 1.05rem;
+    }
+
+    .cba-sub-list,
+    .cba-item-list {
+      padding-inline-start: 0.85rem;
+    }
+
     .branch-recon-block,
     .branch-year-section {
       padding: 0.85rem 0.8rem;
