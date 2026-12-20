@@ -986,3 +986,73 @@ test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sit
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test('외부감사(kind=external, roleScope=auditor)는 /union/index.html에 소속 기관과 함께 표시되고 타노조 대표(external_rep)는 계속 제외된다', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-ext-auditor-'));
+  try {
+    await createSiteFixture(tmpDir);
+
+    const officialsPath = path.join(tmpDir, 'data', 'public', 'public_officials.json');
+    const officialsData = JSON.parse(await fs.readFile(officialsPath, 'utf8'));
+    officialsData.officials.push({
+      roleId: 'R-9003',
+      personId: 'E-9002',
+      kind: 'external',
+      roleScope: 'auditor',
+      termLabel: '제3기',
+      sortOrder: 61,
+      name: '박민수',
+      org: '연대노조',
+      title: '외부감사',
+      memberUnitCode: null,
+      memberUnitName: null,
+      validFrom: null,
+      validTo: null,
+      isPrimary: true,
+    });
+    await fs.writeFile(officialsPath, JSON.stringify(officialsData, null, 2), 'utf8');
+
+    await buildSite({ projectRoot: tmpDir, currentYm: '2026-05' });
+
+    const unionHtml = await fs.readFile(
+      path.join(tmpDir, '_site', 'union', 'index.html'),
+      'utf8',
+    );
+    assert.match(unionHtml, /현 임기 조합 임원 현황 \(2명\)/);
+    assert.match(unionHtml, /제3기 · 감사 · 외부감사/);
+    assert.match(unionHtml, /박민수/);
+    assert.match(unionHtml, /소속: 연대노조/);
+    assert.ok(!unionHtml.includes('이영희'));
+
+    const ciPass = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(ciPass.ok, true, ciPass.errors.join('\n'));
+
+    // External auditor name is still strictly blocked on zero-PII pages like bylaws.html
+    const bylawsPath = path.join(tmpDir, '_site', 'union', 'bylaws.html');
+    const bylawsHtml = await fs.readFile(bylawsPath, 'utf8');
+    await fs.writeFile(
+      bylawsPath,
+      bylawsHtml.replace('</main>', '<p>박민수</p></main>'),
+      'utf8',
+    );
+    const ciFailBylaws = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(ciFailBylaws.ok, false);
+    assert.ok(
+      ciFailBylaws.errors.some(
+        (e) => e.includes('union/bylaws.html') && e.includes('박*수'),
+      ),
+    );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});

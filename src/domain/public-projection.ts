@@ -160,17 +160,21 @@ export function publicLedgerToEntries(
 
 /**
  * Determines whether a public_official record should appear on the public /union/ portal
- * (excludes external reps and rotating staff per ADR-0003).
+ * (excludes external reps, rotating staff, and 'other' roles per ADR-0003;
+ * permits external persons only when appointed as union auditors).
  */
 export function isActiveUnionOfficialForPortal(
   official: PublicOfficialRecord,
   currentYm: string,
 ): boolean {
-  if (official.kind !== 'member') return false;
   if (
     official.roleScope === 'external_rep' ||
-    official.roleScope === 'staff_rotating'
+    official.roleScope === 'staff_rotating' ||
+    official.roleScope === 'other'
   ) {
+    return false;
+  }
+  if (official.kind !== 'member' && official.roleScope !== 'auditor') {
     return false;
   }
   if (!official.name) return false;

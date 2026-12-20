@@ -12,6 +12,7 @@ import {
 import { auditDocumentPrivacy } from '../src/domain/privacy.js';
 import type { Account, DirectoryBundle, LedgerEntry } from '../src/domain/types.js';
 import { runPrivacyAudit } from '../src/services/audit-privacy.js';
+import { exportDirectoryMarkdown } from '../src/services/export-markdown.js';
 import { exportPublicProjection } from '../src/services/export-public.js';
 import { MemberService } from '../src/services/member-service.js';
 import { syncMasterConfig } from '../src/services/sync-config.js';
@@ -461,4 +462,55 @@ test('회계 확장 검증(중복 txId·음수·#DIV/0!·수식) 및 연간 COA 
   assert.equal(flagOne(parsed, 'name'), '홍길동');
   assert.equal(flagOne(parsed, 'doc'), '가입서=C:\\scan\\join.jpg');
   assert.equal(flagOne(parsed, 'unit'), 'AY');
+});
+
+test('exportDirectoryMarkdown은 외부감사(auditor)를 현 임기 임원 표에 소속 기관과 함께 포함하고 타노조 대표(external_rep)와 분리한다', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-md-officers-'));
+  const dbPath = path.join(tmpDir, 'union.db');
+  const rawDir = path.join(tmpDir, '_raw');
+  const conn = await openSqliteConnection(dbPath);
+
+  try {
+    await migrateSqlite(conn.client, MIGRATIONS_DIR);
+    await copyDir(path.join(REPO_ROOT, 'config'), path.join(tmpDir, 'config'));
+    const repos = new SqliteUnionRepositories(conn.db);
+    const blobs = new LocalFileStorage(rawDir);
+    const service = new MemberService(repos, blobs);
+
+    await syncMasterConfig({ projectRoot: tmpDir, repos });
+    const ext = await service.addExternal({
+      name: '이영희',
+      org: '연대노조',
+      category: '연대노조',
+    });
+    await service.appointRole({
+      personId: ext.personId,
+      title: '단장',
+      org: '연대노조',
+      roleScope: 'external_rep',
+      sortOrder: 200,
+    });
+    await service.appointRole({
+      personId: ext.personId,
+      title: '외부감사',
+      org: '연대노조',
+      roleScope: 'auditor',
+      termLabel: '제3기',
+      sortOrder: 61,
+    });
+
+    await exportDirectoryMarkdown({ projectRoot: tmpDir, repos });
+    const officersMd = await fs.readFile(
+      path.join(tmpDir, 'directory', 'officers.md'),
+      'utf8',
+    );
+    const [section1 = '', section4 = ''] = officersMd.split('## 4. 타노조');
+    assert.match(section1, /현 임기 임원 `1명`/);
+    assert.match(section1, /\*\*외부감사\*\* \| \*\*이영희\*\* \(`E-0001`\) \| 연대노조/);
+    assert.match(section4, /이영희 \(`E-0001`\) \| 연대노조 \| 단장/);
+    assert.ok(!section4.includes('외부감사'));
+  } finally {
+    conn.close();
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });

@@ -123,8 +123,9 @@ export function buildUnionPages(
     .map((o) => {
       const scopeTag = o.roleScope ? scopeLabelMap[o.roleScope] ?? '임원' : '임원';
       const headerParts = [o.termLabel, scopeTag].filter(Boolean).join(' · ');
+      const affiliation = o.memberUnitName || (o.kind === 'external' ? o.org : '');
       const affiliationParts = [
-        o.memberUnitName ? `소속: ${o.memberUnitName}` : '',
+        affiliation ? `소속: ${affiliation}` : '',
         o.validFrom ? `임기 시작: ${o.validFrom}` : '',
       ].filter(Boolean);
       return `<article class="official-card">

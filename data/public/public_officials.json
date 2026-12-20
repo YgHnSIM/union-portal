@@ -209,6 +209,22 @@
       "isPrimary": true
     },
     {
+      "roleId": "R-0023",
+      "personId": "E-0001",
+      "kind": "external",
+      "roleScope": "auditor",
+      "termLabel": "제3기",
+      "sortOrder": 61,
+      "name": "배정필",
+      "org": "공무직노조",
+      "title": "외부감사",
+      "memberUnitCode": null,
+      "memberUnitName": null,
+      "validFrom": null,
+      "validTo": null,
+      "isPrimary": true
+    },
+    {
       "roleId": "R-0015",
       "personId": "M-0005",
       "kind": "member",

@@ -382,24 +382,27 @@ export async function exportDirectoryMarkdown(options: {
     external_rep: '외부대표',
     other: '기타',
   };
-  const memberRoles = bundle.roles.filter((r) => {
+  const unionRoles = bundle.roles.filter((r) => {
     const p = personById.get(r.personId);
-    return p?.kind === 'member' && r.roleScope !== 'external_rep';
+    return (
+      (p?.kind === 'member' && r.roleScope !== 'external_rep') ||
+      r.roleScope === 'auditor'
+    );
   });
-  const activeOfficers = memberRoles.filter(
+  const activeOfficers = unionRoles.filter(
     (r) =>
       !r.validTo &&
       !r.endedOn &&
       r.roleScope !== 'staff_rotating' &&
       r.roleScope !== 'other',
   );
-  const rotatingStaff = memberRoles.filter(
+  const rotatingStaff = unionRoles.filter(
     (r) => r.roleScope === 'staff_rotating' && !r.validTo && !r.endedOn,
   );
-  const historicalMemberRoles = memberRoles.filter((r) => Boolean(r.validTo || r.endedOn));
+  const historicalMemberRoles = unionRoles.filter((r) => Boolean(r.validTo || r.endedOn));
   const externalRoles = bundle.roles.filter((r) => {
     const p = personById.get(r.personId);
-    return p?.kind === 'external' || r.roleScope === 'external_rep';
+    return r.roleScope === 'external_rep' || (p?.kind === 'external' && r.roleScope !== 'auditor');
   });
 
   const officersLines = [
@@ -409,11 +412,11 @@ export async function exportDirectoryMarkdown(options: {
     '',
     '## 1. 현 임기 조합 임원 (집행부 · 지부장 · 감사 · 특별기구)',
     '',
-    '| 규칙 ID | 서열 | 기수 | 구분 | 직책 | 성명 (`person_id`) | 소속 지부 | 시작 | 임명근거 | 비고 |',
+    '| 규칙 ID | 서열 | 기수 | 구분 | 직책 | 성명 (`person_id`) | 소속 지부/기관 | 시작 | 임명근거 | 비고 |',
     '| :--- | :---: | :---: | :---: | :--- | :--- | :---: | :---: | :--- | :--- |',
     ...activeOfficers.map((r) => {
       const m = memberMap.get(r.personId);
-      const uName = m ? unitMap.get(m.unitCode)?.officialName ?? m.unitCode : '-';
+      const uName = m ? unitMap.get(m.unitCode)?.officialName ?? m.unitCode : mdCell(r.org);
       const formal = bundle.idToName[r.personId] ?? '';
       return `| \`${r.roleId}\` | ${r.sortOrder ?? 100} | ${mdCell(r.termLabel)} | ${scopeLabel[r.roleScope ?? 'other'] ?? '기타'} | **${r.title}** | **${formal}** (\`${r.personId}\`) | ${uName} | ${mdCell(r.validFrom)} | ${mdCell(r.evidenceDocId)} | ${mdCell(r.note)} |`;
     }),

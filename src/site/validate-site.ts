@@ -577,7 +577,7 @@ export async function validateSite(
     }
   }
 
-  // Active union officials allowlist (for /union/index.html: strictly our union's active members)
+  // Active union officials allowlist (for /union/index.html: active union officers including external auditor)
   const activeOfficialNames = new Set(
     officialsJson.officials
       .filter((o) => isActiveUnionOfficialForPortal(o, currentYm))
