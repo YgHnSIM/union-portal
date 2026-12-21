@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createClient, type Client } from '@libsql/client';
 import {
+  hasCommitteeAdminRoleTitle,
   summarizeOrganQuorum,
   type CommitteeRosterSyncPayload,
 } from '../../domain/organ-governance.js';
@@ -117,6 +118,9 @@ export class LocalSqliteCommitteeRosterTarget implements CommitteeRosterTarget {
         await applyCommitteeMigrationsIfPresent(client, this.migrationsDir);
       }
 
+      const colRes = await client.execute('PRAGMA table_info(committee_members)');
+      const hasIsAdminCol = colRes.rows.some((r) => String(r.name) === 'is_admin');
+
       const existingRes = await client.execute(
         'SELECT id, is_active FROM committee_members',
       );
@@ -133,51 +137,101 @@ export class LocalSqliteCommitteeRosterTarget implements CommitteeRosterTarget {
       try {
         for (const seat of payload.seats) {
           activeIds.push(seat.memberId);
+          const isAdminVal = hasCommitteeAdminRoleTitle(seat.roleTitle, seat.seatType) ? 1 : 0;
           if (existingById.has(seat.memberId)) {
-            // Split-Ownership Upsert: never overwrite pin_hash, pin_salt, failed_attempts, locked_until
-            await tx.execute({
-              sql: `UPDATE committee_members
-                    SET role_title = ?,
-                        display_name = ?,
-                        unit_code = ?,
-                        seat_type = ?,
-                        sync_source = 'union_db',
-                        is_active = 1,
-                        sort_order = ?,
-                        updated_at = ?
-                    WHERE id = ?`,
-              args: [
-                seat.roleTitle,
-                seat.displayName,
-                seat.unitCode,
-                seat.seatType,
-                seat.sortOrder,
-                nowIso,
-                seat.memberId,
-              ],
-            });
+            // Split-Ownership Upsert: never overwrite pin_hash, pin_salt, recovery_hash, recovery_salt, failed_attempts, locked_until
+            if (hasIsAdminCol) {
+              await tx.execute({
+                sql: `UPDATE committee_members
+                      SET role_title = ?,
+                          display_name = ?,
+                          unit_code = ?,
+                          seat_type = ?,
+                          is_admin = ?,
+                          sync_source = 'union_db',
+                          is_active = 1,
+                          sort_order = ?,
+                          updated_at = ?
+                      WHERE id = ?`,
+                args: [
+                  seat.roleTitle,
+                  seat.displayName,
+                  seat.unitCode,
+                  seat.seatType,
+                  isAdminVal,
+                  seat.sortOrder,
+                  nowIso,
+                  seat.memberId,
+                ],
+              });
+            } else {
+              await tx.execute({
+                sql: `UPDATE committee_members
+                      SET role_title = ?,
+                          display_name = ?,
+                          unit_code = ?,
+                          seat_type = ?,
+                          sync_source = 'union_db',
+                          is_active = 1,
+                          sort_order = ?,
+                          updated_at = ?
+                      WHERE id = ?`,
+                args: [
+                  seat.roleTitle,
+                  seat.displayName,
+                  seat.unitCode,
+                  seat.seatType,
+                  seat.sortOrder,
+                  nowIso,
+                  seat.memberId,
+                ],
+              });
+            }
             updated += 1;
           } else {
             const { hashHex, saltHex } = await hashCommitteePin(defaultPin);
-            await tx.execute({
-              sql: `INSERT INTO committee_members (
-                      id, role_title, display_name, unit_code, pin_hash, pin_salt,
-                      failed_attempts, locked_until, is_active, sort_order,
-                      seat_type, sync_source, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 1, ?, ?, 'union_db', ?, ?)`,
-              args: [
-                seat.memberId,
-                seat.roleTitle,
-                seat.displayName,
-                seat.unitCode,
-                hashHex,
-                saltHex,
-                seat.sortOrder,
-                seat.seatType,
-                nowIso,
-                nowIso,
-              ],
-            });
+            if (hasIsAdminCol) {
+              await tx.execute({
+                sql: `INSERT INTO committee_members (
+                        id, role_title, display_name, unit_code, pin_hash, pin_salt,
+                        failed_attempts, locked_until, is_active, sort_order,
+                        seat_type, is_admin, sync_source, created_at, updated_at
+                      ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 1, ?, ?, ?, 'union_db', ?, ?)`,
+                args: [
+                  seat.memberId,
+                  seat.roleTitle,
+                  seat.displayName,
+                  seat.unitCode,
+                  hashHex,
+                  saltHex,
+                  seat.sortOrder,
+                  seat.seatType,
+                  isAdminVal,
+                  nowIso,
+                  nowIso,
+                ],
+              });
+            } else {
+              await tx.execute({
+                sql: `INSERT INTO committee_members (
+                        id, role_title, display_name, unit_code, pin_hash, pin_salt,
+                        failed_attempts, locked_until, is_active, sort_order,
+                        seat_type, sync_source, created_at, updated_at
+                      ) VALUES (?, ?, ?, ?, ?, ?, 0, NULL, 1, ?, ?, 'union_db', ?, ?)`,
+                args: [
+                  seat.memberId,
+                  seat.roleTitle,
+                  seat.displayName,
+                  seat.unitCode,
+                  hashHex,
+                  saltHex,
+                  seat.sortOrder,
+                  seat.seatType,
+                  nowIso,
+                  nowIso,
+                ],
+              });
+            }
             created += 1;
           }
         }

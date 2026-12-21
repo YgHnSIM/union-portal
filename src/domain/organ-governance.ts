@@ -3,6 +3,27 @@ import type { DirectoryBundle, OrganMembership, OrganSeatType, Unit } from './ty
 
 export type CommitteeSyncSeatType = 'voting' | 'observer';
 
+export const COMMITTEE_ADMIN_ROLE_TITLES = [
+  '위원장',
+  '수석부위원장',
+  '사무국장',
+  '교육국장',
+] as const;
+
+export function hasCommitteeAdminRoleTitle(
+  roleTitle: string,
+  seatType: CommitteeSyncSeatType = 'voting',
+): boolean {
+  if (seatType !== 'voting') return false;
+  const tokens = String(roleTitle || '')
+    .split(/[·/,()[\]\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  return tokens.some((token) =>
+    (COMMITTEE_ADMIN_ROLE_TITLES as readonly string[]).includes(token),
+  );
+}
+
 export interface CommitteeSyncSeat {
   memberId: string;
   roleTitle: string;
