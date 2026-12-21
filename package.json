@@ -14,6 +14,11 @@
     "db:migrate": "tsx src/cli/index.ts migrate",
     "db:sync-config": "tsx src/cli/index.ts sync-config",
     "sync:committee": "tsx src/cli/index.ts sync-committee",
+    "decision:distill": "tsx src/cli/index.ts decision distill",
+    "decision:audit": "tsx src/cli/index.ts decision audit-md",
+    "decision:sync": "tsx src/cli/index.ts decision sync",
+    "decision:serve": "tsx src/cli/index.ts decision serve",
+    "decision:mcp": "tsx src/cli/index.ts decision mcp",
     "export:public": "tsx src/cli/index.ts export-public",
     "audit:privacy": "tsx src/cli/index.ts audit-privacy",
     "build:site": "tsx src/cli/index.ts build-site",
@@ -33,6 +38,7 @@
     "exceljs": "^4.4.0",
     "markdown-it": "^14.3.0",
     "parse5": "^8.1.1",
+    "pdfjs-dist": "^4.10.38",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
