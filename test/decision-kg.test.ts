@@ -350,12 +350,25 @@ test('Work -> work-md distill(비파괴·curated 보호) -> KG sync -> 검색·�
       assert.equal(htmlRes.headers.get('x-robots-tag'), 'noindex, nofollow');
       const htmlText = await htmlRes.text();
       assert.ok(htmlText.includes('물류노조 집행부 의사결정 상황실'));
-      const scriptMatch = htmlText.match(/<script>([\s\S]*?)<\/script>/);
-      assert.ok(scriptMatch?.[1], 'inline script tag must exist');
-      assert.doesNotThrow(() => new Function(scriptMatch[1]!));
+      assert.ok(htmlText.includes('@media (max-width: 760px)'), 'mobile responsive breakpoints must exist');
+      assert.ok(htmlText.includes('data-theme'), 'light/dark theme toggle support must exist');
+      const scripts = [...htmlText.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+      assert.ok(scripts.length >= 2, 'theme and app inline script tags must exist');
+      for (const sm of scripts) {
+        assert.doesNotThrow(() => new Function(sm[1]!));
+      }
 
       const apiOv = await fetch(`${url}/api/overview`);
       assert.equal(apiOv.status, 200);
+
+      const apiCase = await fetch(`${url}/api/cases/${encodeURIComponent('case:임금교섭')}`);
+      assert.equal(apiCase.status, 200);
+      const casePayload = (await apiCase.json()) as {
+        letterChains: Array<{ fromTitle?: string; toTitle?: string }>;
+      };
+      assert.ok(casePayload.letterChains.length >= 1, 'imgeum case should include reply chain');
+      assert.ok(casePayload.letterChains[0]!.fromTitle, 'letterChains must include fromTitle');
+      assert.ok(casePayload.letterChains[0]!.toTitle, 'letterChains must include toTitle');
 
       // Non-loopback Host must be blocked with 403
       const portNum = new URL(url).port;

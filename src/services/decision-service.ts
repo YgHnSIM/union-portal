@@ -69,7 +69,15 @@ export interface CaseWorkspaceData {
   councilItems: KgNode[];
   portalDocs: KgNode[];
   financeTxs: KgNode[];
-  letterChains: Array<{ fromDocId: string; toDocId: string; evidenceQuote: string }>;
+  letterChains: Array<{
+    fromDocId: string;
+    fromTitle: string;
+    fromDate: string | null;
+    toDocId: string;
+    toTitle: string;
+    toDate: string | null;
+    evidenceQuote: string;
+  }>;
   alerts: DecisionAlerts;
 }
 
@@ -274,11 +282,19 @@ export class DecisionService {
 
     const letterChains = edges
       .filter((e) => e.predicate === 'REPLIES_TO' && (docIds.has(e.srcId) || docIds.has(e.dstId)))
-      .map((e) => ({
-        fromDocId: e.srcId,
-        toDocId: e.dstId,
-        evidenceQuote: e.evidenceQuote,
-      }));
+      .map((e) => {
+        const fromNode = nodeById.get(e.srcId);
+        const toNode = nodeById.get(e.dstId);
+        return {
+          fromDocId: e.srcId,
+          fromTitle: fromNode?.label ?? e.srcId,
+          fromDate: typeof fromNode?.props.issuedOn === 'string' ? fromNode.props.issuedOn : null,
+          toDocId: e.dstId,
+          toTitle: toNode?.label ?? e.dstId,
+          toDate: typeof toNode?.props.issuedOn === 'string' ? toNode.props.issuedOn : null,
+          evidenceQuote: e.evidenceQuote,
+        };
+      });
 
     return {
       caseNode,
