@@ -18,7 +18,7 @@ export const VALID_ROLE_SCOPES = new Set<RoleScope>([
   'executive',
   'branch_head',
   'auditor',
-  'committee',
+  'special_committee',
   'staff_rotating',
   'external_rep',
   'other',
@@ -26,13 +26,14 @@ export const VALID_ROLE_SCOPES = new Set<RoleScope>([
 
 export function parseRoleScope(raw: string | undefined, fallback: RoleScope): RoleScope {
   if (!raw?.trim()) return fallback;
-  const val = raw.trim() as RoleScope;
-  if (!VALID_ROLE_SCOPES.has(val)) {
+  const trimmed = raw.trim();
+  const normalized = (trimmed === 'committee' ? 'special_committee' : trimmed) as RoleScope;
+  if (!VALID_ROLE_SCOPES.has(normalized)) {
     throw new Error(
       `허용되지 않은 직책 구분(role_scope)입니다: ${raw} (허용: ${[...VALID_ROLE_SCOPES].join(', ')})`,
     );
   }
-  return val;
+  return normalized;
 }
 
 /**

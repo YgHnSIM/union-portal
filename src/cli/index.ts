@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseOrganSeatType, summarizeOrganQuorum } from '../domain/organ-governance.js';
 import type {
   AliasMatchMode,
   PersonStatus,
   PublicDisclosure,
-  RoleScope,
 } from '../domain/types.js';
 import { type PdfPaperSize, generateDocumentPdf } from '../pdf/generate-pdf.js';
 import { buildInternalReports } from '../reports/build-internal-reports.js';
@@ -14,6 +14,11 @@ import { exportDirectoryMarkdown } from '../services/export-markdown.js';
 import { exportPublicProjection } from '../services/export-public.js';
 import { importLegacyData } from '../services/import-legacy.js';
 import { MemberService, parseRoleScope } from '../services/member-service.js';
+import {
+  HttpCommitteeRosterTarget,
+  syncOperatingCommitteeRoster,
+  type CommitteeRosterTarget,
+} from '../services/sync-committee.js';
 import { syncMasterConfig } from '../services/sync-config.js';
 import { syncLedgerFromFile } from '../services/sync-ledger.js';
 import { buildSite } from '../site/build-site.js';
@@ -21,6 +26,7 @@ import { generateRedirects } from '../site/generate-redirects.js';
 import { validateSite } from '../site/validate-site.js';
 import { LocalFileStorage } from '../storage/blob-storage.js';
 import { openSqliteConnection } from '../storage/sqlite/client.js';
+import { LocalSqliteCommitteeRosterTarget } from '../storage/sqlite/committee-local-target.js';
 import { migrateSqlite } from '../storage/sqlite/migrate.js';
 import { SqliteUnionRepositories } from '../storage/sqlite/repositories.js';
 import { flagAll, flagOne, parseArgs, requireFlag } from './args.js';
@@ -55,6 +61,10 @@ function printHelp(): void {
   union role end --role <R-XXXX> [--to YYYY-MM] [--ended-on YYYY-MM-DD] [--reason 임기만료|사임|보직변경] [--note ...]
   union role add --person <person_id> --org <org> --title <title> --disclosure <public_official|masked> [--valid-from YYYY-MM] [--valid-to YYYY-MM]
   union role set-disclosure --role R-XXXX --disclosure <public_official|masked>
+  union organ list [--organ <CODE>] [--active | --history]
+  union organ assign --organ <CODE> --person <id|name> --seat <chair|voting|observer> [--role R-XXXX] [--title ...] [--term ...] [--from YYYY-MM] [--order N] [--note ...]
+  union organ end --id <OM-XXXX> [--to YYYY-MM] [--ended-on YYYY-MM-DD] [--reason ...]
+  union sync-committee [--target local|remote|both] [--committee-db <path>] [--url <https://...>] [--initial-pin <4-6digits>] [--dry-run]
   union alias list
   union alias add --alias <alias> --person <person_id> [--mode exact|context_title]
   union link list [--doc <doc_id> | --tx <tx_id>]
@@ -476,6 +486,123 @@ async function main(): Promise<void> {
         console.log(`공개 등급 변경 완료: ${roleId} -> ${disclosure}`);
         return;
       }
+    }
+
+    if (cmd === 'organ') {
+      if (sub === 'list') {
+        const organFilter = flagOne(parsed, 'organ')?.toUpperCase();
+        const onlyActive = parsed.flags.has('active');
+        const onlyHistory = parsed.flags.has('history');
+        const [organs, rows] = await Promise.all([
+          repos.organs.listOrgans(),
+          repos.organs.listMemberships(organFilter ? { organCode: organFilter } : undefined),
+        ]);
+        const filtered = rows.filter((m) => {
+          const isClosed = Boolean(m.validTo || m.endedOn);
+          if (onlyActive && isClosed) return false;
+          if (onlyHistory && !isClosed) return false;
+          return true;
+        });
+        console.log(`기관 ${organs.length}개 · 소속 좌석 ${filtered.length}건:`);
+        for (const m of filtered) {
+          console.log(
+            `${m.membershipId} | ${m.organCode} | ${m.personId} | ${m.seatType} | #${m.sortOrder} | ${m.seatTitle} | ${m.validFrom ?? '-'}..${m.validTo ?? '현재'}${m.endReason ? ` (${m.endReason})` : ''}`,
+          );
+        }
+        return;
+      }
+      if (sub === 'assign') {
+        const orderStr = flagOne(parsed, 'order');
+        const sortOrder = orderStr ? Number(orderStr) : undefined;
+        if (orderStr && !Number.isInteger(sortOrder)) {
+          throw new Error('--order 는 정수여야 합니다.');
+        }
+        const seat = await service.assignOrganSeat({
+          organCode: requireFlag(parsed, 'organ'),
+          personId: requireFlag(parsed, 'person'),
+          seatType: parseOrganSeatType(requireFlag(parsed, 'seat')),
+          roleId: flagOne(parsed, 'role') ?? undefined,
+          seatTitle: flagOne(parsed, 'title'),
+          termLabel: flagOne(parsed, 'term'),
+          validFrom: flagOne(parsed, 'from') ?? flagOne(parsed, 'valid-from'),
+          sortOrder,
+          note: flagOne(parsed, 'note'),
+          strict: parsed.flags.has('strict'),
+        });
+        console.log(
+          `기관 좌석 배정 완료: ${seat.membershipId} | ${seat.organCode} | ${seat.personId} | ${seat.seatType} | ${seat.seatTitle}`,
+        );
+        return;
+      }
+      if (sub === 'end') {
+        const seat = await service.endOrganSeat({
+          membershipId: requireFlag(parsed, 'id'),
+          validTo: flagOne(parsed, 'to') ?? flagOne(parsed, 'valid-to'),
+          endedOn: flagOne(parsed, 'ended-on'),
+          reason: flagOne(parsed, 'reason'),
+          note: flagOne(parsed, 'note'),
+        });
+        console.log(
+          `기관 좌석 종료 완료: ${seat.membershipId} | ${seat.organCode} | ${seat.personId} | 종료=${seat.validTo}`,
+        );
+        return;
+      }
+    }
+
+    if (cmd === 'sync-committee') {
+      const targetRaw = (flagOne(parsed, 'target') ?? 'local').toLowerCase();
+      if (!['local', 'remote', 'both'].includes(targetRaw)) {
+        throw new Error('--target 옵션은 local, remote, both 중 하나여야 합니다.');
+      }
+      const dryRun = parsed.flags.has('dry-run');
+      const includePublicNames = parsed.flags.has('include-public-names');
+      const initialPin = flagOne(parsed, 'initial-pin');
+      const committeeDbPath =
+        flagOne(parsed, 'committee-db') ??
+        path.join(ROOT, 'apps', 'committee', '.local', 'committee.db');
+      const committeeMigrationsDir = path.join(ROOT, 'apps', 'committee', 'drizzle');
+      const targets: CommitteeRosterTarget[] = [];
+
+      if (!dryRun) {
+        if (targetRaw === 'local' || targetRaw === 'both') {
+          targets.push(
+            new LocalSqliteCommitteeRosterTarget({
+              dbPath: committeeDbPath,
+              migrationsDir: committeeMigrationsDir,
+            }),
+          );
+        }
+        if (targetRaw === 'remote' || targetRaw === 'both') {
+          const url = flagOne(parsed, 'url') ?? process.env.COMMITTEE_SYNC_URL ?? '';
+          const secret = process.env.ROSTER_SYNC_SECRET ?? '';
+          targets.push(new HttpCommitteeRosterTarget({ baseUrl: url, secret }));
+        }
+      }
+
+      const { payload, results } = await syncOperatingCommitteeRoster({
+        repos,
+        targets,
+        currentYm: flagOne(parsed, 'ym'),
+        includePublicNames,
+        initialPin,
+        dryRun,
+      });
+      const q = summarizeOrganQuorum(payload.seats);
+      console.log(
+        `운영위원회 스냅샷: voting=${q.votingCount}, observer=${q.observerCount}, quorumRequired=${q.quorumRequired}, hash=${payload.sourceSnapshotHash.slice(0, 12)}`,
+      );
+      if (dryRun) {
+        for (const s of payload.seats) {
+          console.log(`  ${s.memberId} | ${s.seatType} | ${s.unitCode} | #${s.sortOrder} | ${s.roleTitle}`);
+        }
+        return;
+      }
+      for (const r of results) {
+        console.log(
+          `동기화 완료 (${r.target}): created=${r.created}, updated=${r.updated}, deactivated=${r.deactivated}`,
+        );
+      }
+      return;
     }
 
     if (cmd === 'alias') {

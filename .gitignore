@@ -5,6 +5,7 @@ directory/
 /reports/
 /redirects/
 _site/
+apps/committee/
 .env
 .env.local
 

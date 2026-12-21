@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parseOrganSeatType } from '../domain/organ-governance.js';
 import {
   assertValidRoleDisclosure,
   parseRoleScope,
@@ -13,6 +14,8 @@ import type {
   MemberDocument,
   MemberRecord,
   MembershipEvent,
+  OrganMembership,
+  OrganSeatType,
   Person,
   PersonAlias,
   PersonRole,
@@ -564,13 +567,26 @@ export class MemberService {
       await txRepos.people.upsertMember(updated);
       await txRepos.people.addEvent(event);
 
-      // Close active roles automatically on member withdrawal (preserving history)
-      const memberRoles = await txRepos.people.listRoles(target.personId);
+      // Close active roles and organ memberships automatically on member withdrawal (preserving history)
+      const [memberRoles, memberSeats] = await Promise.all([
+        txRepos.people.listRoles(target.personId),
+        txRepos.organs.listMemberships({ personId: target.personId }),
+      ]);
       const endYm = withdrawDate.slice(0, 7);
       for (const r of memberRoles) {
         if (!r.validTo && !r.endedOn) {
           await txRepos.people.upsertRole({
             ...r,
+            validTo: endYm,
+            endedOn: withdrawDate,
+            endReason: '탈퇴',
+          });
+        }
+      }
+      for (const s of memberSeats) {
+        if (!s.validTo && !s.endedOn) {
+          await txRepos.organs.upsertMembership({
+            ...s,
             validTo: endYm,
             endedOn: withdrawDate,
             endReason: '탈퇴',
@@ -818,6 +834,29 @@ export class MemberService {
         note: (input.note ?? '').trim(),
       };
       await txRepos.people.upsertRole(appointedRole);
+
+      // Keep active organ memberships pointing to the transferred role in sync
+      const seats = await txRepos.organs.listMemberships({ personId: existing.personId });
+      for (const s of seats) {
+        if (s.roleId !== existing.roleId || s.validTo || s.endedOn) continue;
+        if (nextScope === 'other' || nextScope === 'staff_rotating') {
+          await txRepos.organs.upsertMembership({
+            ...s,
+            validTo: endYm,
+            endedOn: endDate,
+            endReason: (input.reason || '보직변경').trim(),
+          });
+        } else {
+          await txRepos.organs.upsertMembership({
+            ...s,
+            roleId: appointedRole.roleId,
+            seatTitle: appointedRole.title,
+            termLabel: appointedRole.termLabel ?? s.termLabel,
+            sortOrder: appointedRole.sortOrder ?? s.sortOrder,
+          });
+        }
+      }
+
       return { closedRole, appointedRole };
     });
   }
@@ -838,14 +877,152 @@ export class MemberService {
       const validTo =
         input.validTo?.trim() ||
         (endedOn ? endedOn.slice(0, 7) : new Date().toISOString().slice(0, 7));
+      const endReason = (input.reason || '임기만료').trim();
       const updated: PersonRole = {
         ...existing,
         validTo,
         endedOn,
-        endReason: (input.reason || '임기만료').trim(),
+        endReason,
         note: input.note !== undefined ? input.note.trim() : (existing.note ?? ''),
       };
       await txRepos.people.upsertRole(updated);
+
+      const seats = await txRepos.organs.listMemberships({ personId: existing.personId });
+      for (const s of seats) {
+        if (s.roleId === existing.roleId && !s.validTo && !s.endedOn) {
+          await txRepos.organs.upsertMembership({
+            ...s,
+            validTo,
+            endedOn,
+            endReason,
+          });
+        }
+      }
+
+      return updated;
+    });
+  }
+
+  async assignOrganSeat(input: {
+    organCode: string;
+    personId: string;
+    seatType: OrganSeatType | string;
+    roleId?: string | null;
+    seatTitle?: string;
+    termLabel?: string;
+    validFrom?: string | null;
+    sortOrder?: number;
+    note?: string;
+    strict?: boolean;
+  }): Promise<OrganMembership> {
+    const organCode = input.organCode.trim().toUpperCase();
+    const seatType = parseOrganSeatType(input.seatType);
+    return this.repos.transaction(async (txRepos) => {
+      const organ = await txRepos.organs.findOrganByCode(organCode);
+      if (!organ) {
+        throw new Error(`등록되지 않은 기관 코드입니다: ${organCode}`);
+      }
+      const people = await txRepos.people.listPeople();
+      const person = this.resolvePerson(people, input.personId);
+
+      let linkedRole: PersonRole | null = null;
+      if (input.roleId?.trim()) {
+        linkedRole = await txRepos.people.findRoleById(input.roleId.trim().toUpperCase());
+        if (!linkedRole) {
+          throw new Error(`연결할 직책을 찾을 수 없습니다: ${input.roleId}`);
+        }
+        if (linkedRole.personId !== person.personId) {
+          throw new Error(
+            `직책(${linkedRole.roleId}) 소유자와 지정 인물(${person.personId})이 일치하지 않습니다.`,
+          );
+        }
+      } else {
+        const personRoles = await txRepos.people.listRoles(person.personId);
+        linkedRole =
+          personRoles.find((r) => !r.validTo && !r.endedOn && r.roleScope !== 'external_rep' && r.roleScope !== 'staff_rotating') ??
+          personRoles.find((r) => !r.validTo && !r.endedOn) ??
+          null;
+      }
+
+      const seatTitle = (input.seatTitle?.trim() || linkedRole?.title || '').trim();
+      if (!seatTitle) {
+        throw new Error('좌석 직책명(--title) 또는 연결 직책(--role)이 필요합니다.');
+      }
+
+      const allMemberships = await txRepos.organs.listMemberships();
+      const existingActive = allMemberships.find(
+        (m) =>
+          m.organCode === organCode &&
+          m.personId === person.personId &&
+          !m.validTo &&
+          !m.endedOn,
+      );
+      if (existingActive && input.strict) {
+        throw new Error(
+          `${person.personId}는 이미 ${organCode} 활성 좌석(${existingActive.membershipId})을 보유하고 있습니다.`,
+        );
+      }
+
+      const membership: OrganMembership = existingActive
+        ? {
+            ...existingActive,
+            roleId: linkedRole?.roleId ?? existingActive.roleId,
+            seatType,
+            seatTitle,
+            termLabel: input.termLabel?.trim() ?? existingActive.termLabel,
+            validFrom: input.validFrom !== undefined ? input.validFrom : existingActive.validFrom,
+            sortOrder: input.sortOrder ?? existingActive.sortOrder,
+            note: input.note !== undefined ? input.note.trim() : existingActive.note,
+          }
+        : {
+            membershipId: nextSeqId(
+              allMemberships.map((m) => m.membershipId),
+              'OM-',
+            ),
+            organCode,
+            personId: person.personId,
+            roleId: linkedRole?.roleId ?? null,
+            seatType,
+            seatTitle,
+            termLabel: (input.termLabel ?? linkedRole?.termLabel ?? '').trim(),
+            validFrom: input.validFrom ?? linkedRole?.validFrom ?? null,
+            validTo: null,
+            endedOn: null,
+            endReason: '',
+            sortOrder: input.sortOrder ?? linkedRole?.sortOrder ?? 100,
+            note: (input.note ?? '').trim(),
+          };
+
+      await txRepos.organs.upsertMembership(membership);
+      return membership;
+    });
+  }
+
+  async endOrganSeat(input: {
+    membershipId: string;
+    validTo?: string;
+    endedOn?: string;
+    reason?: string;
+    note?: string;
+  }): Promise<OrganMembership> {
+    const id = input.membershipId.trim().toUpperCase();
+    return this.repos.transaction(async (txRepos) => {
+      const existing = await txRepos.organs.findMembershipById(id);
+      if (!existing) {
+        throw new Error(`기관 소속 좌석을 찾을 수 없습니다: ${id}`);
+      }
+      const endedOn = input.endedOn?.trim() || null;
+      const validTo =
+        input.validTo?.trim() ||
+        (endedOn ? endedOn.slice(0, 7) : new Date().toISOString().slice(0, 7));
+      const updated: OrganMembership = {
+        ...existing,
+        validTo,
+        endedOn,
+        endReason: (input.reason || '임기만료').trim(),
+        note: input.note !== undefined ? input.note.trim() : existing.note,
+      };
+      await txRepos.organs.upsertMembership(updated);
       return updated;
     });
   }

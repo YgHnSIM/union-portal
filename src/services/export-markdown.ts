@@ -1,5 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  isActiveOrganMembership,
+  summarizeOrganQuorum,
+} from '../domain/organ-governance.js';
 import type { MemberDocument, Unit } from '../domain/types.js';
 import type { UnionRepositories } from '../storage/repositories.js';
 
@@ -377,7 +381,8 @@ export async function exportDirectoryMarkdown(options: {
     executive: '집행부',
     branch_head: '지부장',
     auditor: '감사',
-    committee: '특별기구',
+    special_committee: '특별위원회',
+    committee: '특별위원회',
     staff_rotating: '순번제간사',
     external_rep: '외부대표',
     other: '기타',
@@ -451,6 +456,39 @@ export async function exportDirectoryMarkdown(options: {
     }),
     '',
   ];
+
+  const organs = (bundle.organs ?? []).filter((o) => o.isActive);
+  const memberships = bundle.organMemberships ?? [];
+  if (organs.length > 0) {
+    const seatLabel: Record<string, string> = {
+      chair: '의장/위원장 (의결)',
+      voting: '의결위원',
+      observer: '배석자 (정족수 불산입)',
+    };
+    officersLines.push('## 5. 기관·위원회 구성 현황 (규약 제13조 · 1인 1좌석 정본)', '');
+    for (const organ of organs) {
+      const activeSeats = memberships
+        .filter((m) => m.organCode === organ.code && isActiveOrganMembership(m))
+        .sort((a, b) => a.sortOrder - b.sortOrder || a.membershipId.localeCompare(b.membershipId));
+      const q = summarizeOrganQuorum(activeSeats);
+      officersLines.push(
+        `### ${organ.name} (\`${organ.code}\`) — 의결 ${q.votingCount}명 (과반 ${q.quorumRequired}명) · 배석 ${q.observerCount}명`,
+        '',
+        '| 좌석 ID | 구분 | 직책 | 성명 (`person_id`) | 소속 | 기수 | 비고 |',
+        '| :--- | :---: | :--- | :--- | :---: | :---: | :--- |',
+        ...activeSeats.map((s) => {
+          const m = memberMap.get(s.personId);
+          const role = s.roleId ? bundle.roles.find((r) => r.roleId === s.roleId) : undefined;
+          const affil = m
+            ? (unitMap.get(m.unitCode)?.officialName ?? m.unitCode)
+            : mdCell(role?.org);
+          const formal = bundle.idToName[s.personId] ?? '';
+          return `| \`${s.membershipId}\` | ${seatLabel[s.seatType] ?? s.seatType} | ${s.seatTitle} | **${formal}** (\`${s.personId}\`) | ${affil} | ${mdCell(s.termLabel)} | ${mdCell(s.note)} |`;
+        }),
+        '',
+      );
+    }
+  }
   const officersPath = path.join(outDir, 'officers.md');
   await fs.writeFile(officersPath, officersLines.join('\n'), 'utf8');
 

@@ -8,6 +8,8 @@ import type {
   MemberDocument,
   MemberRecord,
   MembershipEvent,
+  Organ,
+  OrganMembership,
   Person,
   PersonAlias,
   PersonRole,
@@ -84,10 +86,20 @@ export interface SyncMetadataRepository {
   set(key: string, valueJson: string): Promise<void>;
 }
 
+export interface OrgansRepository {
+  listOrgans(): Promise<Organ[]>;
+  findOrganByCode(code: string): Promise<Organ | null>;
+  upsertOrgans(items: Organ[]): Promise<void>;
+  listMemberships(filter?: { organCode?: string; personId?: string }): Promise<OrganMembership[]>;
+  findMembershipById(membershipId: string): Promise<OrganMembership | null>;
+  upsertMembership(item: OrganMembership): Promise<void>;
+}
+
 export interface UnionRepositories {
   units: UnitsRepository;
   accounts: AccountsRepository;
   people: PeopleRepository;
+  organs: OrgansRepository;
   privacy: PrivacyRepository;
   ledger: LedgerRepository;
   links: DocumentLinksRepository;

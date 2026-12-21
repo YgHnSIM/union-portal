@@ -29,10 +29,11 @@ export type RoleScope =
   | 'executive'
   | 'branch_head'
   | 'auditor'
-  | 'committee'
+  | 'special_committee'
   | 'staff_rotating'
   | 'external_rep'
   | 'other';
+export type OrganSeatType = 'chair' | 'voting' | 'observer';
 export type EventType = 'join' | 'withdraw' | 'rejoin' | 'transfer' | 'baseline_sync' | 'ledger_import';
 export type WithdrawReasonCategory = '정년퇴직' | '계약만료·퇴직' | '기타' | '';
 export type MemberDocType = '가입서' | '탈퇴서' | '기타';
@@ -189,6 +190,31 @@ export interface PrivacyBundle {
   exactNoteReplacements: Record<string, string>;
 }
 
+export interface Organ {
+  code: string;
+  name: string;
+  bylawsRef: string;
+  quorumRule: string;
+  sortOrder: number;
+  isActive: boolean;
+}
+
+export interface OrganMembership {
+  membershipId: string;
+  organCode: string;
+  personId: string;
+  roleId: string | null;
+  seatType: OrganSeatType;
+  seatTitle: string;
+  termLabel: string;
+  validFrom: string | null;
+  validTo: string | null;
+  endedOn: string | null;
+  endReason: string;
+  sortOrder: number;
+  note: string;
+}
+
 export interface DirectoryBundle {
   people: Person[];
   members: MemberRecord[];
@@ -197,6 +223,8 @@ export interface DirectoryBundle {
   memberDocuments: MemberDocument[];
   aliases: PersonAlias[];
   roles: PersonRole[];
+  organs?: Organ[];
+  organMemberships?: OrganMembership[];
   stripTokens: StripTokensConfig;
   privacy: PrivacyBundle;
   idToName: Record<string, string>;

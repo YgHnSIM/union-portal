@@ -13,6 +13,7 @@
     "union": "tsx src/cli/index.ts",
     "db:migrate": "tsx src/cli/index.ts migrate",
     "db:sync-config": "tsx src/cli/index.ts sync-config",
+    "sync:committee": "tsx src/cli/index.ts sync-committee",
     "export:public": "tsx src/cli/index.ts export-public",
     "audit:privacy": "tsx src/cli/index.ts audit-privacy",
     "build:site": "tsx src/cli/index.ts build-site",

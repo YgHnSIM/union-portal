@@ -1,0 +1,28 @@
+{
+  "organs": [
+    {
+      "code": "OP_COMMITTEE",
+      "name": "운영위원회",
+      "bylawsRef": "제13조제2호·제23조~제25조",
+      "quorumRule": "majority_of_voting_members",
+      "sortOrder": 10,
+      "isActive": true
+    },
+    {
+      "code": "AUDIT_COMMITTEE",
+      "name": "회계감사위원회",
+      "bylawsRef": "제13조제3호·제31조④⑤",
+      "quorumRule": "audit_inspection",
+      "sortOrder": 20,
+      "isActive": true
+    },
+    {
+      "code": "ELECTION_COMMITTEE",
+      "name": "선거관리위원회",
+      "bylawsRef": "제13조제4호·제25조제12호",
+      "quorumRule": "commission_majority",
+      "sortOrder": 30,
+      "isActive": true
+    }
+  ]
+}

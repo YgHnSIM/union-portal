@@ -10,6 +10,9 @@ import type {
   MemberDocument,
   MemberRecord,
   MembershipEvent,
+  Organ,
+  OrganMembership,
+  OrganSeatType,
   Person,
   PersonAlias,
   PersonRole,
@@ -27,6 +30,7 @@ import type {
   AccountsRepository,
   DocumentLinksRepository,
   LedgerRepository,
+  OrgansRepository,
   PeopleRepository,
   PrivacyRepository,
   SyncMetadataRepository,
@@ -43,6 +47,8 @@ import {
   memberDocuments,
   memberProfiles,
   membershipEvents,
+  organMemberships,
+  organs,
   people,
   personAliases,
   personRoles,
@@ -216,10 +222,148 @@ class SqlitePrivacyRepository implements PrivacyRepository {
   }
 }
 
+class SqliteOrgansRepository implements OrgansRepository {
+  constructor(private readonly exec: QueryExecutor) {}
+
+  private mapOrgan(r: typeof organs.$inferSelect): Organ {
+    return {
+      code: r.code,
+      name: r.name,
+      bylawsRef: r.bylawsRef,
+      quorumRule: r.quorumRule,
+      sortOrder: r.sortOrder,
+      isActive: r.isActive,
+    };
+  }
+
+  private mapMembership(r: typeof organMemberships.$inferSelect): OrganMembership {
+    return {
+      membershipId: r.membershipId,
+      organCode: r.organCode,
+      personId: r.personId,
+      roleId: r.roleId,
+      seatType: r.seatType as OrganSeatType,
+      seatTitle: r.seatTitle,
+      termLabel: r.termLabel,
+      validFrom: r.validFrom,
+      validTo: r.validTo,
+      endedOn: r.endedOn,
+      endReason: r.endReason,
+      sortOrder: r.sortOrder,
+      note: r.note,
+    };
+  }
+
+  async listOrgans(): Promise<Organ[]> {
+    const rows = await this.exec
+      .select()
+      .from(organs)
+      .orderBy(asc(organs.sortOrder), asc(organs.code));
+    return rows.map((r) => this.mapOrgan(r));
+  }
+
+  async findOrganByCode(code: string): Promise<Organ | null> {
+    const rows = await this.exec.select().from(organs).where(eq(organs.code, code));
+    return rows[0] ? this.mapOrgan(rows[0]) : null;
+  }
+
+  async upsertOrgans(items: Organ[]): Promise<void> {
+    for (const o of items) {
+      await this.exec
+        .insert(organs)
+        .values({
+          code: o.code,
+          name: o.name,
+          bylawsRef: o.bylawsRef,
+          quorumRule: o.quorumRule,
+          sortOrder: o.sortOrder,
+          isActive: o.isActive,
+        })
+        .onConflictDoUpdate({
+          target: organs.code,
+          set: {
+            name: o.name,
+            bylawsRef: o.bylawsRef,
+            quorumRule: o.quorumRule,
+            sortOrder: o.sortOrder,
+            isActive: o.isActive,
+          },
+        });
+    }
+  }
+
+  async listMemberships(filter?: {
+    organCode?: string;
+    personId?: string;
+  }): Promise<OrganMembership[]> {
+    const conds: SQL[] = [];
+    if (filter?.organCode) {
+      conds.push(eq(organMemberships.organCode, filter.organCode));
+    }
+    if (filter?.personId) {
+      conds.push(eq(organMemberships.personId, filter.personId));
+    }
+    const base = this.exec.select().from(organMemberships);
+    const filtered = conds.length > 0 ? base.where(and(...conds)) : base;
+    const rows = await filtered.orderBy(
+      asc(organMemberships.organCode),
+      asc(organMemberships.sortOrder),
+      asc(organMemberships.membershipId),
+    );
+    return rows.map((r) => this.mapMembership(r));
+  }
+
+  async findMembershipById(membershipId: string): Promise<OrganMembership | null> {
+    const rows = await this.exec
+      .select()
+      .from(organMemberships)
+      .where(eq(organMemberships.membershipId, membershipId));
+    return rows[0] ? this.mapMembership(rows[0]) : null;
+  }
+
+  async upsertMembership(item: OrganMembership): Promise<void> {
+    await this.exec
+      .insert(organMemberships)
+      .values({
+        membershipId: item.membershipId,
+        organCode: item.organCode,
+        personId: item.personId,
+        roleId: item.roleId,
+        seatType: item.seatType,
+        seatTitle: item.seatTitle,
+        termLabel: item.termLabel,
+        validFrom: item.validFrom,
+        validTo: item.validTo,
+        endedOn: item.endedOn,
+        endReason: item.endReason,
+        sortOrder: item.sortOrder,
+        note: item.note,
+      })
+      .onConflictDoUpdate({
+        target: organMemberships.membershipId,
+        set: {
+          organCode: item.organCode,
+          personId: item.personId,
+          roleId: item.roleId,
+          seatType: item.seatType,
+          seatTitle: item.seatTitle,
+          termLabel: item.termLabel,
+          validFrom: item.validFrom,
+          validTo: item.validTo,
+          endedOn: item.endedOn,
+          endReason: item.endReason,
+          sortOrder: item.sortOrder,
+          note: item.note,
+        },
+      });
+  }
+}
+
 class SqlitePeopleRepository implements PeopleRepository {
   constructor(
     private readonly exec: QueryExecutor,
     private readonly privacyRepo: PrivacyRepository,
+    private readonly organsRepo: OrgansRepository,
   ) {}
 
   private mapPersonRow(r: typeof people.$inferSelect): Person {
@@ -632,7 +776,7 @@ class SqlitePeopleRepository implements PeopleRepository {
   }
 
   async getDirectoryBundle(): Promise<DirectoryBundle> {
-    const [allPeople, members, externals, events, docs, aliases, roles, tokenRows, ruleRows] =
+    const [allPeople, members, externals, events, docs, aliases, roles, organRows, membershipRows, tokenRows, ruleRows] =
       await Promise.all([
         this.listPeople(),
         this.listMembers(),
@@ -641,6 +785,8 @@ class SqlitePeopleRepository implements PeopleRepository {
         this.listMemberDocuments(),
         this.listAliases(),
         this.listRoles(),
+        this.organsRepo.listOrgans(),
+        this.organsRepo.listMemberships(),
         this.privacyRepo.listStripTokens(),
         this.privacyRepo.listRules(),
       ]);
@@ -680,6 +826,8 @@ class SqlitePeopleRepository implements PeopleRepository {
       memberDocuments: docs,
       aliases,
       roles,
+      organs: organRows,
+      organMemberships: membershipRows,
       stripTokens: stripCfg,
       privacy,
       idToName,
@@ -982,6 +1130,7 @@ export class SqliteUnionRepositories implements UnionRepositories {
   readonly units: UnitsRepository;
   readonly accounts: AccountsRepository;
   readonly people: PeopleRepository;
+  readonly organs: OrgansRepository;
   readonly privacy: PrivacyRepository;
   readonly ledger: LedgerRepository;
   readonly links: DocumentLinksRepository;
@@ -994,8 +1143,9 @@ export class SqliteUnionRepositories implements UnionRepositories {
     const target = exec ?? db;
     this.units = new SqliteUnitsRepository(target);
     this.accounts = new SqliteAccountsRepository(target);
+    this.organs = new SqliteOrgansRepository(target);
     this.privacy = new SqlitePrivacyRepository(target);
-    this.people = new SqlitePeopleRepository(target, this.privacy);
+    this.people = new SqlitePeopleRepository(target, this.privacy, this.organs);
     this.ledger = new SqliteLedgerRepository(target);
     this.links = new SqliteDocumentLinksRepository(target);
     this.syncMeta = new SqliteSyncMetadataRepository(target);

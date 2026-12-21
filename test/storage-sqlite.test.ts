@@ -4,9 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  buildOperatingCommitteeSyncPayload,
+  signCommitteeSyncPayload,
+  summarizeOrganQuorum,
+  verifyCommitteeSyncSignature,
+} from '../src/domain/organ-governance.js';
+import { parseRoleScope } from '../src/domain/privacy.js';
 import { MemberService } from '../src/services/member-service.js';
+import { syncOperatingCommitteeRoster } from '../src/services/sync-committee.js';
 import { LocalFileStorage } from '../src/storage/blob-storage.js';
 import { openSqliteConnection } from '../src/storage/sqlite/client.js';
+import { LocalSqliteCommitteeRosterTarget } from '../src/storage/sqlite/committee-local-target.js';
 import { migrateSqlite } from '../src/storage/sqlite/migrate.js';
 import { SqliteUnionRepositories } from '../src/storage/sqlite/repositories.js';
 
@@ -24,7 +33,11 @@ test('SQLite 마이그레이션, 물리 FK 강제, 조합원 생애주기, BlobS
 
   try {
     const applied = await migrateSqlite(conn.client, MIGRATIONS_DIR);
-    assert.deepEqual(applied, ['0000_initial.sql', '0001_officer_governance.sql']);
+    assert.deepEqual(applied, [
+      '0000_initial.sql',
+      '0001_officer_governance.sql',
+      '0002_organ_governance.sql',
+    ]);
 
     // Idempotent rerun
     const second = await migrateSqlite(conn.client, MIGRATIONS_DIR);
@@ -192,6 +205,195 @@ test('SQLite 마이그레이션, 물리 FK 강제, 조합원 생애주기, BlobS
     const closedFinal = await repos.people.findRoleById(trRole.appointedRole.roleId);
     assert.equal(closedFinal?.endReason, '사임');
     assert.equal(closedFinal?.validTo, '2026-11');
+  } finally {
+    conn.close();
+    await fs.rm(tmpDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 10,
+      retryDelay: 50,
+    });
+  }
+});
+
+test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 비정족수 및 로컬 동기화 Upsert를 검증한다', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-organ-sync-'));
+  const dbPath = path.join(tmpDir, 'union.db');
+  const committeeDbPath = path.join(tmpDir, 'committee.db');
+  const rawDir = path.join(tmpDir, '_raw');
+  const conn = await openSqliteConnection(dbPath);
+
+  try {
+    // 1. Simulate legacy DB migrated only through 0001 with legacy 'committee' role_scope
+    await conn.client.executeMultiple(
+      await fs.readFile(path.join(MIGRATIONS_DIR, '0000_initial.sql'), 'utf8'),
+    );
+    await conn.client.executeMultiple(
+      await fs.readFile(path.join(MIGRATIONS_DIR, '0001_officer_governance.sql'), 'utf8'),
+    );
+    await conn.client.executeMultiple(`
+      CREATE TABLE IF NOT EXISTS __union_migrations (id TEXT PRIMARY KEY, applied_at TEXT NOT NULL);
+      INSERT INTO __union_migrations VALUES ('0000_initial.sql', '2026-01-01');
+      INSERT INTO __union_migrations VALUES ('0001_officer_governance.sql', '2026-01-01');
+    `);
+    await conn.client.executeMultiple(`
+      INSERT INTO units (code, name, official_name, short_name, full_name, status) VALUES
+        ('HQ', '본부', '본조', '본부', '본조합', 'active'),
+        ('AY', '안물', '안양지부', '안물', '안양물류센터지부', 'active'),
+        ('BP', '부평물', '부평지부', '부평물', '부평물류센터지부', 'active');
+      INSERT INTO people (person_id, kind, name, status) VALUES
+        ('M-9001', 'member', '홍길동', 'active'),
+        ('M-9002', 'member', '김철수', 'active'),
+        ('M-9003', 'member', '박민수', 'active'),
+        ('M-9004', 'member', '오영수', 'active'),
+        ('E-9001', 'external', '이영희', 'active');
+      INSERT INTO member_profiles (person_id, unit_code) VALUES
+        ('M-9001', 'BP'), ('M-9002', 'AY'), ('M-9003', 'BP'), ('M-9004', 'AY');
+      INSERT INTO external_profiles (person_id, org, category) VALUES
+        ('E-9001', '연대노조', '연대노조');
+      INSERT INTO person_roles (role_id, person_id, org, title, public_disclosure, role_scope, term_label, sort_order) VALUES
+        ('R-9001', 'M-9001', '본조', '위원장', 'public_official', 'executive', '제3기', 10),
+        ('R-9002', 'M-9002', '본조·안양지부', '사무국장·안양지부장', 'public_official', 'executive', '제3기', 30),
+        ('R-9003', 'M-9003', '본조', '감사', 'public_official', 'auditor', '제3기', 60),
+        ('R-9004', 'E-9001', '연대노조', '외부감사', 'public_official', 'auditor', '제3기', 61),
+        ('R-9005', 'M-9004', '선거관리위원회', '선거관리위원장', 'public_official', 'committee', '제3기', 70);
+    `);
+
+    // 2. Apply 0002 migration
+    const applied = await migrateSqlite(conn.client, MIGRATIONS_DIR);
+    assert.deepEqual(applied, ['0002_organ_governance.sql']);
+    assert.equal(parseRoleScope('committee', 'other'), 'special_committee');
+
+    const repos = new SqliteUnionRepositories(conn.db);
+    const blobs = new LocalFileStorage(rawDir);
+    const service = new MemberService(repos, blobs);
+
+    const elecRole = await repos.people.findRoleById('R-9005');
+    assert.equal(elecRole?.roleScope, 'special_committee');
+
+    const opSeats = await repos.organs.listMemberships({ organCode: 'OP_COMMITTEE' });
+    assert.equal(opSeats.length, 4);
+    const opQuorum = summarizeOrganQuorum(opSeats);
+    assert.deepEqual(opQuorum, { votingCount: 2, observerCount: 2, quorumRequired: 2 });
+    assert.equal(opSeats.find((s) => s.personId === 'M-9003')?.seatType, 'observer');
+    assert.equal(opSeats.find((s) => s.personId === 'E-9001')?.seatType, 'observer');
+
+    const auditSeats = await repos.organs.listMemberships({ organCode: 'AUDIT_COMMITTEE' });
+    assert.equal(auditSeats.length, 2);
+    const electionSeats = await repos.organs.listMemberships({ organCode: 'ELECTION_COMMITTEE' });
+    assert.equal(electionSeats.length, 1);
+
+    // 3. Partial unique index blocks duplicate active seat for same person in same organ
+    await assert.rejects(async () => {
+      await repos.organs.upsertMembership({
+        membershipId: 'OM-9999',
+        organCode: 'OP_COMMITTEE',
+        personId: 'M-9002',
+        roleId: 'R-9002',
+        seatType: 'voting',
+        seatTitle: '중복좌석',
+        termLabel: '제3기',
+        validFrom: null,
+        validTo: null,
+        endedOn: null,
+        endReason: '',
+        sortOrder: 99,
+        note: '',
+      });
+    });
+
+    // 4. Payload has zero PII (displayName null by default) & valid HMAC signature
+    const [units, bundle] = await Promise.all([
+      repos.units.listAll(),
+      repos.people.getDirectoryBundle(),
+    ]);
+    const payload = buildOperatingCommitteeSyncPayload({ bundle, units });
+    assert.equal(payload.seats.every((s) => s.displayName === null), true);
+    assert.equal(payload.seats.find((s) => s.memberId === 'E-9001')?.unitCode, 'EXT');
+    assert.equal(payload.seats.find((s) => s.memberId === 'M-9001')?.unitCode, 'BP');
+    const rawBody = JSON.stringify(payload);
+    const ts = '1700000000000';
+    const sig = signCommitteeSyncPayload('sync-secret-test', ts, rawBody);
+    assert.equal(verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000005000), true);
+    assert.equal(verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000600000), false);
+
+    // 5. LocalSqliteCommitteeRosterTarget Split-Ownership Upsert preserves existing PIN & soft-deactivates legacy row
+    const cConn = await openSqliteConnection(committeeDbPath);
+    try {
+      await cConn.client.executeMultiple(`
+        CREATE TABLE committee_members (
+          id TEXT PRIMARY KEY,
+          role_title TEXT NOT NULL,
+          display_name TEXT,
+          unit_code TEXT NOT NULL DEFAULT 'HQ',
+          seat_type TEXT NOT NULL DEFAULT 'voting' CHECK (seat_type IN ('voting', 'observer')),
+          sync_source TEXT NOT NULL DEFAULT 'manual' CHECK (sync_source IN ('manual', 'union_db')),
+          pin_hash TEXT NOT NULL,
+          pin_salt TEXT NOT NULL,
+          failed_attempts INTEGER NOT NULL DEFAULT 0,
+          locked_until TEXT,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          sort_order INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE app_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE audit_events (id TEXT PRIMARY KEY, agenda_id TEXT, actor_id TEXT, event_type TEXT NOT NULL, detail_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL);
+        INSERT INTO committee_members (id, role_title, unit_code, seat_type, pin_hash, pin_salt, is_active, sort_order, created_at, updated_at)
+        VALUES ('mem_legacy', '구직책', '본부', 'voting', 'legacy_hash', 'legacy_salt', 1, 1, '2026-01-01', '2026-01-01');
+      `);
+    } finally {
+      cConn.close();
+    }
+
+    const target = new LocalSqliteCommitteeRosterTarget({ dbPath: committeeDbPath });
+    const firstSync = await syncOperatingCommitteeRoster({
+      repos,
+      targets: [target],
+      initialPin: '2468',
+    });
+    assert.equal(firstSync.results[0]?.created, 4);
+    assert.equal(firstSync.results[0]?.deactivated, 1);
+
+    // Mutate M-9001 PIN hash and re-sync after role title change -> PIN must be preserved
+    const cConn2 = await openSqliteConnection(committeeDbPath);
+    try {
+      await cConn2.client.execute({
+        sql: "UPDATE committee_members SET pin_hash = 'custom_pin_hash', pin_salt = 'custom_pin_salt' WHERE id = 'M-9001'",
+        args: [],
+      });
+    } finally {
+      cConn2.close();
+    }
+
+    await service.transferRole({
+      roleId: 'R-9002',
+      newTitle: '사무총장',
+      date: '2026-12-20',
+      reason: '직제개편',
+    });
+    const secondSync = await syncOperatingCommitteeRoster({ repos, targets: [target] });
+    assert.equal(secondSync.results[0]?.created, 0);
+    assert.equal(secondSync.results[0]?.updated, 4);
+
+    const cConn3 = await openSqliteConnection(committeeDbPath);
+    try {
+      const m1 = await cConn3.client.execute("SELECT pin_hash, pin_salt FROM committee_members WHERE id = 'M-9001'");
+      assert.equal(m1.rows[0]?.pin_hash, 'custom_pin_hash');
+      assert.equal(m1.rows[0]?.pin_salt, 'custom_pin_salt');
+      const m2 = await cConn3.client.execute("SELECT role_title FROM committee_members WHERE id = 'M-9002'");
+      assert.equal(m2.rows[0]?.role_title, '사무총장');
+      const leg = await cConn3.client.execute("SELECT is_active FROM committee_members WHERE id = 'mem_legacy'");
+      assert.equal(Number(leg.rows[0]?.is_active), 0);
+    } finally {
+      cConn3.close();
+    }
+
+    // 6. Withdrawing a member automatically closes their active organ seat
+    await service.withdrawMember({ id: 'M-9002', date: '2026-12-21' });
+    const seatsAfterWithdraw = await repos.organs.listMemberships({ personId: 'M-9002' });
+    assert.equal(seatsAfterWithdraw[0]?.validTo, '2026-12');
+    assert.equal(seatsAfterWithdraw[0]?.endReason, '탈퇴');
   } finally {
     conn.close();
     await fs.rm(tmpDir, {

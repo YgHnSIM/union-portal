@@ -1,4 +1,4 @@
-import type { DocCategory, LedgerEntry, Unit } from './types.js';
+import type { DocCategory, LedgerEntry, OrganSeatType, Unit } from './types.js';
 
 export interface PublicLedgerMeta {
   syncedAt: string;
@@ -65,6 +65,7 @@ export interface PublicOfficialRecord {
   personId: string;
   kind: string;
   roleScope?: string;
+  opCommitteeSeat?: OrganSeatType | null;
   termLabel?: string;
   sortOrder?: number;
   name: string;
@@ -77,8 +78,17 @@ export interface PublicOfficialRecord {
   isPrimary: boolean;
 }
 
+export interface PublicOrganSummary {
+  code: string;
+  name: string;
+  votingCount: number;
+  observerCount: number;
+  quorumRequired: number;
+}
+
 export interface PublicOfficialsJson {
   officials: PublicOfficialRecord[];
+  organs?: PublicOrganSummary[];
 }
 
 export interface PublicLinkEntry {

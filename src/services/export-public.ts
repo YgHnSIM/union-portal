@@ -1,5 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {
+  isActiveOrganMembership,
+  summarizeOrganQuorum,
+} from '../domain/organ-governance.js';
 import { computePrivacyHashes, sanitizeLedgerRecords } from '../domain/privacy.js';
 import {
   toPublicLedgerRecord,
@@ -7,6 +11,7 @@ import {
   type PublicDocumentLinksJson,
   type PublicLedgerJson,
   type PublicOfficialsJson,
+  type PublicOrganSummary,
 } from '../domain/public-projection.js';
 import { ensureLocalPrivacySalt } from '../storage/privacy-salt.js';
 import type { UnionRepositories } from '../storage/repositories.js';
@@ -132,6 +137,12 @@ export async function exportPublicProjection(options: {
   const personById = new Map(bundle.people.map((p) => [p.personId, p]));
   const memberById = new Map(bundle.members.map((m) => [m.personId, m]));
   const unitByCode = new Map(units.map((u) => [u.code, u]));
+  const allMemberships = bundle.organMemberships ?? [];
+  const activeOpSeatByPerson = new Map(
+    allMemberships
+      .filter((m) => m.organCode === 'OP_COMMITTEE' && isActiveOrganMembership(m))
+      .map((m) => [m.personId, m.seatType]),
+  );
   const officialEntries = bundle.roles
     .filter((r) => r.publicDisclosure === 'public_official')
     .sort(
@@ -146,11 +157,17 @@ export async function exportPublicProjection(options: {
       const inferredScope =
         r.roleScope ?? (kind === 'external' ? 'external_rep' : 'executive');
       const unitObj = m ? unitByCode.get(m.unitCode) : undefined;
+      const isActiveRole = !r.validTo && !r.endedOn;
+      const opCommitteeSeat =
+        isActiveRole && inferredScope !== 'external_rep' && inferredScope !== 'staff_rotating'
+          ? (activeOpSeatByPerson.get(r.personId) ?? null)
+          : null;
       return {
         roleId: r.roleId,
         personId: r.personId,
         kind,
         roleScope: inferredScope,
+        opCommitteeSeat,
         termLabel: r.termLabel ?? '',
         sortOrder: r.sortOrder ?? 100,
         name: p?.name ?? '',
@@ -163,7 +180,26 @@ export async function exportPublicProjection(options: {
         isPrimary: r.isPrimary,
       };
     });
-  const officialsPayload: PublicOfficialsJson = { officials: officialEntries };
+  const organSummaries: PublicOrganSummary[] = (bundle.organs ?? [])
+    .filter((o) => o.isActive)
+    .sort((a, b) => a.sortOrder - b.sortOrder || a.code.localeCompare(b.code))
+    .map((o) => {
+      const activeSeats = allMemberships.filter(
+        (m) => m.organCode === o.code && isActiveOrganMembership(m),
+      );
+      const q = summarizeOrganQuorum(activeSeats);
+      return {
+        code: o.code,
+        name: o.name,
+        votingCount: q.votingCount,
+        observerCount: q.observerCount,
+        quorumRequired: q.quorumRequired,
+      };
+    });
+  const officialsPayload: PublicOfficialsJson = {
+    officials: officialEntries,
+    ...(organSummaries.length > 0 ? { organs: organSummaries } : {}),
+  };
   await fs.writeFile(
     path.join(outDir, 'public_officials.json'),
     JSON.stringify(officialsPayload, null, 2) + '\n',

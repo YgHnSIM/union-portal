@@ -195,7 +195,45 @@ export const personRoles = sqliteTable(
     ),
     check(
       'person_roles_scope_chk',
-      sql`${table.roleScope} IN ('executive', 'branch_head', 'auditor', 'committee', 'staff_rotating', 'external_rep', 'other')`,
+      sql`${table.roleScope} IN ('executive', 'branch_head', 'auditor', 'special_committee', 'staff_rotating', 'external_rep', 'other')`,
+    ),
+  ],
+);
+
+export const organs = sqliteTable('organs', {
+  code: text('code').primaryKey(),
+  name: text('name').notNull(),
+  bylawsRef: text('bylaws_ref').notNull().default(''),
+  quorumRule: text('quorum_rule').notNull().default('majority_of_voting_members'),
+  sortOrder: integer('sort_order').notNull().default(100),
+  isActive: integer('is_active', { mode: 'boolean' }).notNull().default(true),
+});
+
+export const organMemberships = sqliteTable(
+  'organ_memberships',
+  {
+    membershipId: text('membership_id').primaryKey(),
+    organCode: text('organ_code')
+      .notNull()
+      .references(() => organs.code, { onDelete: 'restrict' }),
+    personId: text('person_id')
+      .notNull()
+      .references(() => people.personId, { onDelete: 'cascade' }),
+    roleId: text('role_id').references(() => personRoles.roleId, { onDelete: 'set null' }),
+    seatType: text('seat_type').notNull(),
+    seatTitle: text('seat_title').notNull(),
+    termLabel: text('term_label').notNull().default(''),
+    validFrom: text('valid_from'),
+    validTo: text('valid_to'),
+    endedOn: text('ended_on'),
+    endReason: text('end_reason').notNull().default(''),
+    sortOrder: integer('sort_order').notNull().default(100),
+    note: text('note').notNull().default(''),
+  },
+  (table) => [
+    check(
+      'organ_memberships_seat_chk',
+      sql`${table.seatType} IN ('chair', 'voting', 'observer')`,
     ),
   ],
 );

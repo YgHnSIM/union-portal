@@ -59,7 +59,8 @@ export function buildUnionPages(
     executive: '집행부',
     branch_head: '지부장',
     auditor: '감사',
-    committee: '특별기구',
+    special_committee: '특별위원회',
+    committee: '특별위원회',
   };
 
   const displayUnits = orgSummary.units.filter(
