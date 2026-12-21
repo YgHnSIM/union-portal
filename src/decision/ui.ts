@@ -570,7 +570,7 @@ async function renderTimeline() {
   box.innerHTML = \`
     <section class="sheet">
       <h2>타임라인·공문 체인 및 후속조치 \${caseSelectorHtml()}</h2>
-      <h3>후속조치 관리 (\`_cases/*.md\` 정본 반영)</h3>
+      <h3>후속조치 관리 (<code>_cases/*.md</code> 정본 반영)</h3>
       \${actions.map(a => \`
         <div class="action-item">
           <div style="flex:1;">

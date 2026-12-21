@@ -348,7 +348,11 @@ test('Work -> work-md distill(비파괴·curated 보호) -> KG sync -> 검색·�
       const htmlRes = await fetch(`${url}/`);
       assert.equal(htmlRes.status, 200);
       assert.equal(htmlRes.headers.get('x-robots-tag'), 'noindex, nofollow');
-      assert.ok((await htmlRes.text()).includes('물류노조 집행부 의사결정 상황실'));
+      const htmlText = await htmlRes.text();
+      assert.ok(htmlText.includes('물류노조 집행부 의사결정 상황실'));
+      const scriptMatch = htmlText.match(/<script>([\s\S]*?)<\/script>/);
+      assert.ok(scriptMatch?.[1], 'inline script tag must exist');
+      assert.doesNotThrow(() => new Function(scriptMatch[1]!));
 
       const apiOv = await fetch(`${url}/api/overview`);
       assert.equal(apiOv.status, 200);
