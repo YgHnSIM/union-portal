@@ -126,7 +126,6 @@ const TERM_CATEGORIES: ReadonlyArray<{ key: string; patterns: RegExp[] }> = [
   { key: '보상휴가', patterns: [/보상\s*휴가/] },
   { key: '임금피크제', patterns: [/임금피크제/] },
   { key: '성과급평균임금', patterns: [/성과급(?:의|을)?\s*평균임금|평균임금\s*(?:산입|계산)[^\n.]{0,30}성과급/] },
-  { key: '근로시간면제', patterns: [/근로시간\s*면제|타임오프/] },
   { key: '유급휴일', patterns: [/유급휴일|창립기념일/] },
   { key: '복지포인트', patterns: [/복지\s*포인트/] },
   { key: '출산축하금', patterns: [/출산\s*축하금/] },
@@ -821,38 +820,126 @@ function stripTrailingParenDate(text: string): string {
   return text.replace(/^\d{8}[_\s-]*/, '').replace(/^\d{4}-\d{2}-\d{2}[_\s-]*/, '').trim();
 }
 
+export function isIgnorableRawAsset(
+  file: Pick<RawFileDescriptor, 'relPath' | 'ext'>,
+): boolean {
+  const top = topFolder(file.relPath);
+  if (!top || top.toLowerCase() === 'playground') return true;
+  const base = file.relPath.split('/').pop() ?? '';
+  if (['desktop.ini', '.ds_store', 'thumbs.db'].includes(base.toLowerCase())) {
+    return true;
+  }
+  if (top === 'Asset' && IMAGE_EXTS.has(file.ext.toLowerCase())) {
+    return true;
+  }
+  return false;
+}
+
+export function extractCbaAmendments(titleOrName: string, body: string): string[] {
+  const out = new Set<string>();
+  const combined = `${titleOrName}\n${body.slice(0, 8000)}`;
+  const explicitRe =
+    /(?:단체협약|단협)(?:\s*\([^)]{0,24}\))?\s*(제\s*\d+\s*조(?:\s*의\s*\d+)?)/g;
+  for (const m of combined.matchAll(explicitRe)) {
+    const id = canonicalNormId('단체협약', m[1]!);
+    if (id && id !== 'norm:단체협약') out.add(id);
+  }
+  if (/단체협약|단협/.test(titleOrName)) {
+    for (const m of titleOrName.matchAll(/\(\s*(제\s*\d+\s*조(?:\s*의\s*\d+)?)\s*\)/g)) {
+      const id = canonicalNormId('단체협약', m[1]!);
+      if (id && id !== 'norm:단체협약') out.add(id);
+    }
+  }
+  return [...out].sort((a, b) => a.localeCompare(b, 'ko'));
+}
+
 export function extractDateFromTextOrName(
   fileName: string,
   body: string,
 ): { issuedOn: string | null; datePrecision: DatePrecision } {
   const name = fileName.normalize('NFC');
+  const toIso = (y: string, m: string, d: string): string | null => {
+    const candidate = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    return isIsoDate(candidate) ? candidate : null;
+  };
+
   // 1. YYYY-MM-DD in filename
   const isoMatch = name.match(/((?:19|20)\d{2})-(\d{2})-(\d{2})/);
   if (isoMatch) {
-    const candidate = `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
-    if (isIsoDate(candidate)) return { issuedOn: candidate, datePrecision: 'exact_day' };
+    const iso = toIso(isoMatch[1]!, isoMatch[2]!, isoMatch[3]!);
+    if (iso) return { issuedOn: iso, datePrecision: 'exact_day' };
   }
   // 2. YYYYMMDD in filename
   const compactMatch = name.match(/(?:^|[_\s(-])((?:19|20)\d{2})(\d{2})(\d{2})(?:$|[_\s.)-])/);
   if (compactMatch) {
-    const candidate = `${compactMatch[1]}-${compactMatch[2]}-${compactMatch[3]}`;
-    if (isIsoDate(candidate)) return { issuedOn: candidate, datePrecision: 'exact_day' };
+    const iso = toIso(compactMatch[1]!, compactMatch[2]!, compactMatch[3]!);
+    if (iso) return { issuedOn: iso, datePrecision: 'exact_day' };
   }
   // 3. YYYY. MM. DD. in filename
   const dotMatch = name.match(/((?:19|20)\d{2})\.\s*(\d{1,2})\.\s*(\d{1,2})/);
   if (dotMatch) {
-    const candidate = `${dotMatch[1]}-${dotMatch[2]!.padStart(2, '0')}-${dotMatch[3]!.padStart(2, '0')}`;
-    if (isIsoDate(candidate)) return { issuedOn: candidate, datePrecision: 'exact_day' };
+    const iso = toIso(dotMatch[1]!, dotMatch[2]!, dotMatch[3]!);
+    if (iso) return { issuedOn: iso, datePrecision: 'exact_day' };
   }
-  // 4. Header date inside body (top 30 lines)
-  const head = body.split(/\r?\n/).slice(0, 30).join('\n');
-  const bodyDateMatch = head.match(
-    /(?:체결일|시행일자?|선고일?|결정일?|작성일|발행일|회의일시|일자)\s*[:：*\s-]+\s*((?:19|20)\d{2})[.\-/년\s]+(\d{1,2})[.\-/월\s]+(\d{1,2})/,
-  );
-  if (bodyDateMatch) {
-    const candidate = `${bodyDateMatch[1]}-${bodyDateMatch[2]!.padStart(2, '0')}-${bodyDateMatch[3]!.padStart(2, '0')}`;
-    if (isIsoDate(candidate)) return { issuedOn: candidate, datePrecision: 'exact_day' };
+
+  const allLines = body.split(/\r?\n/);
+  const cleanDateLine = (l: string): boolean =>
+    !l.includes('<개정') && !l.includes('[본조신설') && !l.includes('<신설');
+  const headLines = allLines.slice(0, 45).filter(cleanDateLine);
+  const tailLines = allLines.slice(-25).filter(cleanDateLine);
+  const headZone = headLines.join('\n');
+  const tailZone = tailLines.join('\n');
+  const labeledZone = `${headZone}\n${tailZone}`;
+
+  // 4. Explicit labeled dates (table cells, bullets, 시행/전결, frontmatter date)
+  // Match 선고일? only in headZone so cited rulings in tail attachment lists never override draft dates.
+  const headLabelRe =
+    /(?:체결일|시행일자?|선고일?|결\s*정\s*일|조정\s*성립일|발급일|작성일자?|발행일|회의일시|제출일|게시일|검토\s*기준일|date)[\s*:：|"'-]+((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/i;
+  const tailLabelRe =
+    /(?:체결일|시행일자?|결\s*정\s*일|조정\s*성립일|발급일|작성일자?|발행일|회의일시|제출일|게시일|검토\s*기준일|date)[\s*:：|"'-]+((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/i;
+  const labelMatch = headZone.match(headLabelRe) ?? tailZone.match(tailLabelRe);
+  if (labelMatch) {
+    const iso = toIso(labelMatch[1]!, labelMatch[2]!, labelMatch[3]!);
+    if (iso) return { issuedOn: iso, datePrecision: 'exact_day' };
   }
+  const dispatchRe =
+    /(?:시행[\s*:：|]*[^\r\n(]{0,40}\(\s*|전결\s+)((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/;
+  const dispatchMatch = labeledZone.match(dispatchRe);
+  if (dispatchMatch) {
+    const iso = toIso(dispatchMatch[1]!, dispatchMatch[2]!, dispatchMatch[3]!);
+    if (iso) return { issuedOn: iso, datePrecision: 'exact_day' };
+  }
+
+  // 4b. Standalone signature / cover date lines (tail first, then head)
+  const standaloneRe =
+    /^\*{0,2}((?:19|20)\d{2})\s*[.\-년]\s*(\d{1,2})\s*[.\-월]\s*(\d{1,2})\.?\s*일?(?:\s+우체국물류지원단\s+물류노동조합)?\*{0,2}$/;
+  for (const line of [...allLines.slice(-20).reverse(), ...allLines.slice(0, 20)]) {
+    const t = line.trim();
+    if (!t || !cleanDateLine(t)) continue;
+    const m = t.match(standaloneRe);
+    if (m) {
+      const iso = toIso(m[1]!, m[2]!, m[3]!);
+      if (iso) return { issuedOn: iso, datePrecision: 'exact_day' };
+    }
+  }
+
+  // 4c. Court ruling reference doc: "<date> 선고 <caseNo>" when caseNo is in fileName
+  const nameCaseNos = extractCaseNumbers(name);
+  if (nameCaseNos.length > 0) {
+    const headCompact = allLines.slice(0, 30).join('\n');
+    for (const cn of nameCaseNos) {
+      const escCn = cn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/([가-힣]+)/g, '\\s*$1\\s*');
+      const rulingRe = new RegExp(
+        `((?:19|20)\\d{2})\\s*[.\\-년]\\s*(\\d{1,2})\\s*[.\\-월]\\s*(\\d{1,2})\\.?\\s*일?\\s*선고\\s*${escCn}`,
+      );
+      const rm = headCompact.match(rulingRe);
+      if (rm) {
+        const iso = toIso(rm[1]!, rm[2]!, rm[3]!);
+        if (iso) return { issuedOn: iso, datePrecision: 'exact_day' };
+      }
+    }
+  }
+
   // 5. YYYYMM month-only in filename (e.g., 202607 운영위원회 회의록.md, 성명서2602_병가.pdf)
   const ymFull = name.match(/(?:^|[_\s])((?:19|20)\d{2})(0[1-9]|1[0-2])(?:$|[_\s.])/);
   if (ymFull) {
@@ -940,15 +1027,7 @@ function specialWoncheongPairKey(relPath: string): string | null {
  */
 export function planDistillationGroups(rawFiles: RawFileDescriptor[]): DistillationGroup[] {
   const filtered = rawFiles
-    .filter((f) => {
-      const top = topFolder(f.relPath);
-      if (!top || top.toLowerCase() === 'playground') return false;
-      const base = f.relPath.split('/').pop() ?? '';
-      if (base.toLowerCase() === 'desktop.ini' || base === '.DS_Store' || base === 'Thumbs.db') {
-        return false;
-      }
-      return true;
-    })
+    .filter((f) => !isIgnorableRawAsset(f))
     .sort((a, b) => a.relPath.localeCompare(b.relPath, 'ko'));
 
   // Handle build-script asset bundle folder: 원청교섭/성명서_제작파일
@@ -1498,17 +1577,10 @@ export function buildDocMetadata(params: {
             ? 'admin_guideline'
             : undefined;
 
-  const amendsNorms: string[] = [];
-  if (docRole === 'side_agreement' || docRole === 'cba') {
-    const amendSource = `${primaryName} ${bodyText.slice(0, 4000)}`;
-    for (const m of amendSource.matchAll(/제\s*(\d+)\s*조(?:\s*의\s*(\d+))?/g)) {
-      const ref = m[2] ? `제${m[1]}조의${m[2]}` : `제${m[1]}조`;
-      const normId = canonicalNormId('단체협약', ref);
-      if (normId && !amendsNorms.includes(normId) && amendsNorms.length < 20) {
-        amendsNorms.push(normId);
-      }
-    }
-  }
+  const amendsNorms: string[] =
+    docRole === 'side_agreement'
+      ? extractCbaAmendments(`${primaryName} ${title}`, bodyText)
+      : [];
 
   const firstPara = bodyText
     .replace(/<!--[\s\S]*?-->/g, '')
@@ -1931,7 +2003,19 @@ export function extractGraphFromVaultDocs(params: {
   // 3. Process all vault documents
   for (const doc of params.docs) {
     const fm = doc.frontmatter;
+    if (
+      fm.sourceFolder === 'Asset' &&
+      fm.extractMethod === 'stub_needs_summary' &&
+      fm.rawArtifacts.length > 0 &&
+      fm.rawArtifacts.every((a) => IMAGE_EXTS.has(a.ext.toLowerCase()))
+    ) {
+      continue;
+    }
     const primaryCaseId = resolvePrimaryCaseId(fm);
+    const resolvedDate =
+      fm.datePrecision === 'undated' && fm.reviewStatus !== 'curated'
+        ? extractDateFromTextOrName(fm.id.split(':').pop() ?? fm.title, doc.body)
+        : { issuedOn: fm.issuedOn, datePrecision: fm.datePrecision };
 
     upsertNode({
       nodeId: fm.id,
@@ -1949,8 +2033,8 @@ export function extractGraphFromVaultDocs(params: {
         submittedBy: fm.submittedBy ?? null,
         sender: fm.sender ?? null,
         receiver: fm.receiver ?? null,
-        issuedOn: fm.issuedOn,
-        datePrecision: fm.datePrecision,
+        issuedOn: resolvedDate.issuedOn,
+        datePrecision: resolvedDate.datePrecision,
         caseIds: fm.caseIds,
         topicIds: fm.topicIds,
         extractMethod: fm.extractMethod,
@@ -2013,11 +2097,11 @@ export function extractGraphFromVaultDocs(params: {
 
     // Timeline event node for key dated procedural documents
     if (
-      fm.issuedOn &&
-      fm.datePrecision === 'exact_day' &&
+      resolvedDate.issuedOn &&
+      resolvedDate.datePrecision === 'exact_day' &&
       ['official_sent', 'official_received', 'ruling', 'mediation', 'brief', 'opponent_brief', 'statement', 'demand_agenda'].includes(fm.docRole)
     ) {
-      const eventId = `event:${fm.issuedOn}:${fm.id.replace(/^doc:/, '')}`;
+      const eventId = `event:${resolvedDate.issuedOn}:${fm.id.replace(/^doc:/, '')}`;
       upsertNode({
         nodeId: eventId,
         kind: 'event',
@@ -2025,7 +2109,7 @@ export function extractGraphFromVaultDocs(params: {
         caseId: primaryCaseId,
         summary: fm.summary,
         props: {
-          eventDate: fm.issuedOn,
+          eventDate: resolvedDate.issuedOn,
           eventKind: fm.docRole,
           docId: fm.id,
           submittedBy: fm.submittedBy ?? null,
@@ -2166,7 +2250,11 @@ export function extractGraphFromVaultDocs(params: {
     }
 
     if (fm.docRole === 'side_agreement') {
-      for (const normId of fm.amendsNorms ?? []) {
+      const amendedIds =
+        fm.reviewStatus === 'curated'
+          ? (fm.amendsNorms ?? [])
+          : extractCbaAmendments(`${fm.id} ${fm.title}`, doc.body);
+      for (const normId of amendedIds) {
         const artNo = normId.split(':')[2] ?? '';
         upsertNode({
           nodeId: normId,

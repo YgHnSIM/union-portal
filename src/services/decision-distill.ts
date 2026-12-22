@@ -7,6 +7,7 @@
 import {
   buildDefaultCaseDossiers,
   buildDocMetadata,
+  isIgnorableRawAsset,
   planDistillationGroups,
 } from '../domain/decision-markdown.js';
 import {
@@ -246,13 +247,7 @@ export async function auditMdVault(options: {
         mappedByPath.set(art.path, art.sha256);
       }
     }
-    const meaningfulRaw = rawFiles.filter((f) => {
-      const top = f.relPath.split('/')[0] ?? '';
-      const base = f.relPath.split('/').pop() ?? '';
-      if (!top || top.toLowerCase() === 'playground') return false;
-      if (['desktop.ini', '.ds_store', 'thumbs.db'].includes(base.toLowerCase())) return false;
-      return true;
-    });
+    const meaningfulRaw = rawFiles.filter((f) => !isIgnorableRawAsset(f));
     rawFileCount = meaningfulRaw.length;
     for (const rf of meaningfulRaw) {
       const recordedSha = mappedByPath.get(rf.relPath);

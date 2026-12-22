@@ -8,10 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { handleDecisionMcpRequest, DECISION_MCP_TOOLS } from '../src/decision/mcp-server.js';
 import { startDecisionWorkbenchServer } from '../src/decision/server.js';
 import {
+  extractCbaAmendments,
+  extractDateFromTextOrName,
   extractTreatmentTermsFromAgreement,
   inferCaseIdsFromText,
   inferLetterCounterparty,
   inferLetterReplyLinks,
+  isIgnorableRawAsset,
   parseDecisionMarkdown,
   serializeDecisionMarkdown,
 } from '../src/domain/decision-markdown.js';
@@ -854,4 +857,74 @@ test('공문 회신 연결은 상대방을 일치시키고 주 사안 우선·�
   assert.ok(byRecv(recvEmp.frontmatter.id).includes(sentEmp2.frontmatter.id));
   assert.ok(byRecv(recvEmp.frontmatter.id).includes(sentEmp1.frontmatter.id));
   assert.ok(!links.some((l) => l.sentDocId === sentDec14.frontmatter.id));
+});
+
+test('근로시간면제 처우 제외·AMENDS_NORM 정밀화·본문 일자 복원·Asset 이미지 제외를 검증한다', () => {
+  // 1. 근로시간면제한도협약서는 처우 시계열 0건 & AMENDS_NORM 0건
+  const timeoffDoc = makeSyntheticAgreement(
+    'doc:단체협약 외의 별도 합의사항:2023-12-28_근로시간면제한도협약서',
+    '근로시간면제한도 협약서',
+    'side_agreement',
+    '2023-12-28',
+    '# 근로시간면제한도 협약서\n\n**제1조 (근로시간면제 한도)** 노조법 제24조 제4항에 따라 연간 11,000시간 이내로 한다.\n**제3조 (유급인정 범위 및 처우)** 실적시간을 계산한다.\n',
+  );
+  assert.equal(extractTreatmentTermsFromAgreement(timeoffDoc).length, 0);
+  assert.deepEqual(extractCbaAmendments(timeoffDoc.frontmatter.title, timeoffDoc.body), []);
+
+  // 2. AMENDS_NORM은 단체협약/단협 명시 조문만 추출 (징계양정세칙·자체 제N조 배제)
+  const amendBody = `| 안 건 | 협의 결과 |\n| :--- | :--- |\n| 단체협약(2023.12.28.) 제41조(유급휴일) 개정 | <합의> |\n| 징계양정세칙 제12조 개정(안) | <합의> |\n제1조(목적) 본 합의는 근로기준법 제56조에 따른다.`;
+  assert.deepEqual(
+    extractCbaAmendments('노사협정서 (일반정규직)', amendBody),
+    ['norm:단체협약:제41조'],
+  );
+  assert.deepEqual(
+    extractCbaAmendments('2021-01-29_보충협약서_단체협약_근무제도변경(제40조)', '본문 없음'),
+    ['norm:단체협약:제40조'],
+  );
+
+  // 3. 본문 일자 복원 & 취업규칙 개정연혁 날짜 배제
+  assert.deepEqual(
+    extractDateFromTextOrName('사_제11호증_결정서', '| **결 정 일** | 2026. 9. 14. |'),
+    { issuedOn: '2026-09-14', datePrecision: 'exact_day' },
+  );
+  assert.deepEqual(
+    extractDateFromTextOrName('접수통지', '* **시행:** 사무국-17438 (2026. 11. 3.)'),
+    { issuedOn: '2026-11-03', datePrecision: 'exact_day' },
+  );
+  assert.deepEqual(
+    extractDateFromTextOrName('이의신청회신', '| 노사협력담당관 | 홍길동 | 전결 2026. 10. 30. |'),
+    { issuedOn: '2026-10-30', datePrecision: 'exact_day' },
+  );
+  assert.deepEqual(
+    extractDateFromTextOrName('1_노1_시정신청서', '# 신청서\n본문\n**2026년 11월 2일**\n'),
+    { issuedOn: '2026-11-02', datePrecision: 'exact_day' },
+  );
+  assert.deepEqual(
+    extractDateFromTextOrName('대법원2026다202306_참고자료', '> 대법원 2026.6.25. 선고 2026다202306 판결'),
+    { issuedOn: '2026-06-25', datePrecision: 'exact_day' },
+  );
+  assert.deepEqual(
+    extractDateFromTextOrName('취업규칙', '② 봉급 <개정 2005.10.9., 2026.1.19.>\n[본조신설 2024.12.31.]'),
+    { issuedOn: null, datePrecision: 'undated' },
+  );
+  assert.deepEqual(
+    extractDateFromTextOrName(
+      '연차수당_신고서_초안',
+      `${Array.from({ length: 55 }, (_, i) => `본문 줄 ${i + 1}`).join('\n')}\n- 참고 판례: 대법원 2020다12345 (선고일 2024. 12. 12.)`,
+    ),
+    { issuedOn: null, datePrecision: 'undated' },
+  );
+  assert.deepEqual(
+    extractDateFromTextOrName(
+      '노_제1호증_교섭_요구_사실의_공고',
+      '* **최초 교섭요구 일자:** 2026. 5. 29.\n\n**2026. 10. 16.**',
+    ),
+    { issuedOn: '2026-10-16', datePrecision: 'exact_day' },
+  );
+
+  // 4. Asset 순수 이미지 제외 vs 문서·피켓 유지
+  assert.equal(isIgnorableRawAsset({ relPath: 'Asset/logo.png', ext: '.png' }), true);
+  assert.equal(isIgnorableRawAsset({ relPath: 'Asset/stamp.png', ext: '.png' }), true);
+  assert.equal(isIgnorableRawAsset({ relPath: 'Asset/규약.md', ext: '.md' }), false);
+  assert.equal(isIgnorableRawAsset({ relPath: '피켓/gem병가.png', ext: '.png' }), false);
 });
