@@ -9,6 +9,9 @@ import { handleDecisionMcpRequest, DECISION_MCP_TOOLS } from '../src/decision/mc
 import { startDecisionWorkbenchServer } from '../src/decision/server.js';
 import {
   extractTreatmentTermsFromAgreement,
+  inferCaseIdsFromText,
+  inferLetterCounterparty,
+  inferLetterReplyLinks,
   parseDecisionMarkdown,
   serializeDecisionMarkdown,
 } from '../src/domain/decision-markdown.js';
@@ -724,4 +727,131 @@ test('클라우드 UI 모드 렌더링 및 HMAC 청크 푸시 프로토콜을 �
     decConn.close();
     await fs.rm(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
   }
+});
+
+test('공문 회신 연결은 상대방을 일치시키고 주 사안 우선·타 폴더 인용·2차 재요청 연쇄 해소를 처리한다', () => {
+  // 1. 주 사안 폴더 우선 보존 (사전순 왜곡 방지)
+  const inferred = inferCaseIdsFromText(
+    '임금교섭',
+    '2027년도 임금교섭 진행 상황 정보제공 요청',
+    '단시간근로자 유급병가 60일 회복과 퇴직자 미사용 연차수당 안건 포함',
+  );
+  assert.equal(inferred[0], 'case:임금교섭');
+  assert.ok(inferred.includes('case:병가차별'));
+  assert.ok(inferred.includes('case:연차수당'));
+
+  const makeLetter = (params: {
+    id: string;
+    title: string;
+    sourceFolder: string;
+    caseIds: string[];
+    docRole: 'official_sent' | 'official_received';
+    submittedBy: 'union' | 'employer';
+    issuedOn: string;
+    sender?: string | null;
+    receiver?: string | null;
+    body: string;
+  }): VaultDocRecord => ({
+    relPath: `docs/사안/${params.sourceFolder}/${params.id}.md`,
+    frontmatter: {
+      id: params.id,
+      title: params.title,
+      vaultAxis: '사안',
+      sourceFolder: params.sourceFolder,
+      caseIds: params.caseIds,
+      topicIds: [],
+      docRole: params.docRole,
+      submittedBy: params.submittedBy,
+      sender: params.sender ?? null,
+      receiver: params.receiver ?? null,
+      issuedOn: params.issuedOn,
+      datePrecision: 'exact_day',
+      caseNumbers: [],
+      repliesTo: [],
+      citesNorms: [],
+      citesPrecedents: [],
+      extractMethod: 'paired_md',
+      reviewStatus: 'auto',
+      summary: params.title,
+      rawArtifacts: [],
+      distilledAt: '2026-12-22T00:00:00Z',
+    },
+    body: params.body,
+  });
+
+  const sentRep = makeLetter({
+    id: 'doc:임금교섭:20261117_의견수렴_요청',
+    title: '물류노동조합 공문 (교섭대표노조 앞)',
+    sourceFolder: '임금교섭',
+    caseIds: ['case:병가차별', 'case:임금교섭'],
+    docRole: 'official_sent',
+    submittedBy: 'union',
+    issuedOn: '2026-11-17',
+    body: '수신: 교섭대표노동조합위원장\n제목: 진행 상황 정보제공 및 의견수렴 요청\n사측 제시안 공유 요청',
+  });
+  const sentEmp1 = makeLetter({
+    id: 'doc:임금교섭:20261117_협조_요청',
+    title: '물류노동조합 공문 (사측 앞)',
+    sourceFolder: '임금교섭',
+    caseIds: ['case:병가차별', 'case:임금교섭'],
+    docRole: 'official_sent',
+    submittedBy: 'union',
+    issuedOn: '2026-11-17',
+    body: '수신: 우체국물류지원단이사장\n제목: 진행 상황 정보제공 협조 요청',
+  });
+  // 회신이 다른 폴더(병가차별)에 있어도 상대방·caseIds 교집합으로 연결되는지 함께 검증
+  const recvRep = makeLetter({
+    id: 'doc:병가차별:20261118_교대노조_1차_회신',
+    title: '교섭대표노조 공문 (1차 회신)',
+    sourceFolder: '병가차별',
+    caseIds: ['case:임금교섭'],
+    docRole: 'official_received',
+    submittedBy: 'union',
+    issuedOn: '2026-11-18',
+    sender: '우체국물류지원단노동조합위원장',
+    body: '교섭대표노동조합으로서 진행과정을 공유합니다.',
+  });
+  const sentEmp2 = makeLetter({
+    id: 'doc:임금교섭:20261130_2차공문_재요청',
+    title: '물류노동조합 2차 공문 (사측 앞)',
+    sourceFolder: '임금교섭',
+    caseIds: ['case:임금교섭'],
+    docRole: 'official_sent',
+    submittedBy: 'union',
+    issuedOn: '2026-11-30',
+    body: '문서번호: 물류노조2026-52호\n수신: 우체국물류지원단이사장\n2. 관련: 2026. 11. 17. 협조 요청 재요청',
+  });
+  const recvEmp = makeLetter({
+    id: 'doc:임금교섭:20261130_사측_회신',
+    title: '우체국물류지원단 공문 (임금교섭 일정 등 회신)',
+    sourceFolder: '임금교섭',
+    caseIds: ['case:임금교섭'],
+    docRole: 'official_received',
+    submittedBy: 'employer',
+    issuedOn: '2026-11-30',
+    body: '발신명의: 우체국물류지원단 이사장\n1. 물류노조2026-52호 (2026.11.30.) 관련\n교섭대표노동조합에 요청할 사안입니다.',
+  });
+  const sentDec14 = makeLetter({
+    id: 'doc:병가차별:20261214_공문1_사측앞',
+    title: '공문1 사측앞 병가차별시정촉구',
+    sourceFolder: '병가차별',
+    caseIds: ['case:병가차별', 'case:임금교섭'],
+    docRole: 'official_sent',
+    submittedBy: 'union',
+    issuedOn: '2026-12-14',
+    body: '수신: 우체국물류지원단이사장',
+  });
+
+  assert.equal(inferLetterCounterparty(sentRep), 'rep_union');
+  assert.equal(inferLetterCounterparty(sentEmp1), 'employer');
+  assert.equal(inferLetterCounterparty(recvRep), 'rep_union');
+  assert.equal(inferLetterCounterparty(recvEmp), 'employer');
+
+  const links = inferLetterReplyLinks([sentRep, sentEmp1, recvRep, sentEmp2, recvEmp, sentDec14]);
+  const byRecv = (id: string) => links.filter((l) => l.recvDocId === id).map((l) => l.sentDocId);
+
+  assert.deepEqual(byRecv(recvRep.frontmatter.id), [sentRep.frontmatter.id]);
+  assert.ok(byRecv(recvEmp.frontmatter.id).includes(sentEmp2.frontmatter.id));
+  assert.ok(byRecv(recvEmp.frontmatter.id).includes(sentEmp1.frontmatter.id));
+  assert.ok(!links.some((l) => l.sentDocId === sentDec14.frontmatter.id));
 });

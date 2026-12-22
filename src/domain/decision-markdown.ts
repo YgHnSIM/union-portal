@@ -1205,14 +1205,233 @@ export function inferTopicIdsFromText(text: string, fallback: string[] = []): st
   return [...found].sort((a, b) => a.localeCompare(b, 'en'));
 }
 
+export type LetterCounterparty = 'rep_union' | 'employer' | 'principal' | 'commission' | 'unknown';
+
+export interface LetterReplyLink {
+  recvDocId: string;
+  sentDocId: string;
+  evidenceQuote: string;
+}
+
+function resolvePrimaryCaseId(fm: WorkDocFrontmatter): string | null {
+  if (CASE_FOLDER_NAMES.has(fm.sourceFolder)) {
+    return `case:${fm.sourceFolder}`;
+  }
+  return fm.caseIds[0] ?? null;
+}
+
+function extractCitedIsoDates(text: string): Set<string> {
+  const out = new Set<string>();
+  const re = /((?:19|20)\d{2})\s*[.\-년]\s*(\d{1,2})\s*[.\-월]\s*(\d{1,2})\s*일?/g;
+  for (const m of text.matchAll(re)) {
+    const candidate = `${m[1]}-${m[2]!.padStart(2, '0')}-${m[3]!.padStart(2, '0')}`;
+    if (isIsoDate(candidate)) out.add(candidate);
+  }
+  return out;
+}
+
+function extractOfficialDocNumbers(text: string): Set<string> {
+  const out = new Set<string>();
+  const re = /물류노조\s*제?\s*(20\d{2}-\d+(?:-\d+)?호)/g;
+  for (const m of text.matchAll(re)) {
+    out.add(m[1]!.replace(/\s+/g, ''));
+  }
+  return out;
+}
+
+function extractHeaderFieldLine(body: string, labelRe: RegExp): string {
+  const head = body.split(/\r?\n/).slice(0, 35);
+  const found: string[] = [];
+  for (const line of head) {
+    const clean = line.replace(/\*\*/g, '').replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+    if (labelRe.test(clean)) found.push(clean);
+  }
+  return found.join('\n');
+}
+
+function extractTitleKeywords(title: string): Set<string> {
+  const stop = new Set([
+    '공문', '우체국물류지원단', '물류노동조합', '노동조합', '앞', '요청', '협조', '회신', '답변',
+    '및', '등', '대한', '관한', '건', '1차', '2차', '2차공문', '재요청',
+  ]);
+  const tokens = title
+    .replace(/[()[\].,·'":;<>-]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 2 && !stop.has(t));
+  return new Set(tokens);
+}
+
+function matchCounterpartyText(text: string, allowLooseEmployer: boolean): LetterCounterparty {
+  if (!text) return 'unknown';
+  if (/교섭대표\s*(?:노동)?조합|교대노조|우체국물류지원단\s*노동조합\s*위원장|우물지노/.test(text)) {
+    return 'rep_union';
+  }
+  if (/지방노동위원회|중앙노동위원회|노동위원회/.test(text)) {
+    return 'commission';
+  }
+  if (/우정사업본부|과학기술정보통신부/.test(text)) {
+    return 'principal';
+  }
+  if (
+    /사측\s*앞|사측앞|사측-|우체국물류지원단\s*이사장|\(재\)\s*우체국물류지원단|윤리경영노무법무실|경영지원실|답변부서/.test(text) ||
+    (allowLooseEmployer && /우체국물류지원단\s*공문/.test(text))
+  ) {
+    return 'employer';
+  }
+  return 'unknown';
+}
+
+export function inferLetterCounterparty(doc: VaultDocRecord): LetterCounterparty {
+  const fm = doc.frontmatter;
+  const slug = fm.id.split(':').pop() ?? fm.id;
+  const metaProbe = `${fm.title} ${slug}`;
+
+  if (fm.docRole === 'official_sent') {
+    const byMeta = matchCounterpartyText(metaProbe, false);
+    if (byMeta !== 'unknown') return byMeta;
+    const byReceiver = matchCounterpartyText(fm.receiver ?? '', false);
+    if (byReceiver !== 'unknown') return byReceiver;
+    const recvLine = extractHeaderFieldLine(doc.body, /^수\s*신(?:\s*자)?(?:\s*[:：]|\s+)/);
+    return matchCounterpartyText(recvLine, false);
+  }
+
+  if (fm.docRole === 'official_received') {
+    const byMeta = matchCounterpartyText(metaProbe, true);
+    if (byMeta !== 'unknown') return byMeta;
+    const bySender = matchCounterpartyText(fm.sender ?? '', true);
+    if (bySender !== 'unknown') return bySender;
+    const senderLine = extractHeaderFieldLine(
+      doc.body,
+      /^(?:발\s*신(?:\s*명\s*의)?|소관\s*부서|답변\s*부서)(?:\s*[:：]|\s+)/,
+    );
+    const bySenderLine = matchCounterpartyText(senderLine, true);
+    if (bySenderLine !== 'unknown') return bySenderLine;
+    if (fm.submittedBy === 'commission') return 'commission';
+    if (fm.submittedBy === 'employer') return 'employer';
+  }
+
+  return 'unknown';
+}
+
+export function inferLetterReplyLinks(docs: ReadonlyArray<VaultDocRecord>): LetterReplyLink[] {
+  const sentDocs = docs
+    .filter((d) => d.frontmatter.docRole === 'official_sent' && d.frontmatter.issuedOn && d.frontmatter.datePrecision === 'exact_day')
+    .sort((a, b) => (a.frontmatter.issuedOn ?? '').localeCompare(b.frontmatter.issuedOn ?? ''));
+  const recvDocs = docs
+    .filter((d) => d.frontmatter.docRole === 'official_received' && d.frontmatter.issuedOn && d.frontmatter.datePrecision === 'exact_day')
+    .sort((a, b) => (a.frontmatter.issuedOn ?? '').localeCompare(b.frontmatter.issuedOn ?? ''));
+
+  const sentMeta = sentDocs.map((doc) => ({
+    doc,
+    id: doc.frontmatter.id,
+    date: doc.frontmatter.issuedOn!,
+    party: inferLetterCounterparty(doc),
+    primaryCaseId: resolvePrimaryCaseId(doc.frontmatter),
+    caseSet: new Set(doc.frontmatter.caseIds),
+    docNums: extractOfficialDocNumbers(doc.body.slice(0, 1200)),
+    titleKeywords: extractTitleKeywords(doc.frontmatter.title),
+    citedDates: extractCitedIsoDates(
+      (doc.body.split(/\r?\n/).filter((l) => /관련|나\.\s*물류노조|가\.\s*물류노조/.test(l)).join('\n')) ||
+        doc.body.slice(0, 1500),
+    ),
+    isFollowUp: /2차|재요청|재촉구/.test(`${doc.frontmatter.title} ${doc.frontmatter.id}`),
+  }));
+
+  const links: LetterReplyLink[] = [];
+  const seenEdge = new Set<string>();
+  const repliedSentIds = new Set<string>();
+  const pushLink = (recvDocId: string, sentDocId: string, evidenceQuote: string): void => {
+    const k = `${recvDocId}|${sentDocId}`;
+    if (seenEdge.has(k)) return;
+    seenEdge.add(k);
+    repliedSentIds.add(sentDocId);
+    links.push({ recvDocId, sentDocId, evidenceQuote });
+  };
+
+  for (const recv of recvDocs) {
+    const recvDate = recv.frontmatter.issuedOn!;
+    const recvParty = inferLetterCounterparty(recv);
+    const recvPrimary = resolvePrimaryCaseId(recv.frontmatter);
+    const recvCases = new Set(recv.frontmatter.caseIds);
+    const recvCitedDates = extractCitedIsoDates(recv.body.slice(0, 2000));
+    const recvCitedNums = extractOfficialDocNumbers(recv.body.slice(0, 2000));
+    const recvKeywords = extractTitleKeywords(recv.frontmatter.title);
+
+    // Prevent commission hearing notices from accidentally closing employer/rep_union letters
+    if (recvParty === 'commission' && !sentMeta.some((s) => s.party === 'commission')) {
+      continue;
+    }
+
+    const candidates: Array<{ sent: (typeof sentMeta)[number]; score: number; days: number }> = [];
+    for (const s of sentMeta) {
+      const days = Math.round(
+        (Date.parse(`${recvDate}T00:00:00Z`) - Date.parse(`${s.date}T00:00:00Z`)) / 86400000,
+      );
+      if (days < 0 || days > 30) continue;
+      if (recvParty !== 'unknown' && s.party !== 'unknown' && recvParty !== s.party) continue;
+
+      const caseOverlap = [...recvCases].some((cid) => s.caseSet.has(cid));
+      const citesDocNum = [...s.docNums].some((num) => recvCitedNums.has(num));
+      const citesDate = recvCitedDates.has(s.date);
+      if (!caseOverlap && !citesDocNum && !citesDate) continue;
+
+      let score = 0;
+      if (citesDocNum) score += 100;
+      if (citesDate) score += 60;
+      if (recvParty !== 'unknown' && s.party === recvParty) score += 30;
+      if (recvPrimary && s.primaryCaseId === recvPrimary) score += 25;
+      else if (caseOverlap) score += 10;
+
+      let kwOverlap = 0;
+      for (const kw of recvKeywords) {
+        if (s.titleKeywords.has(kw)) kwOverlap += 1;
+      }
+      score += kwOverlap * 12;
+      // Prefer more recent outbound letters within 30 days
+      score += Math.max(0, 30 - days) * 0.1;
+
+      candidates.push({ sent: s, score, days });
+    }
+
+    if (candidates.length === 0) continue;
+    candidates.sort((a, b) => b.score - a.score || a.days - b.days || a.sent.id.localeCompare(b.sent.id, 'ko'));
+    const best = candidates[0]!.sent;
+    pushLink(recv.frontmatter.id, best.id, `${best.date} 발신 → ${recvDate} 회신`);
+
+    // Chain-resolve an earlier unanswered outbound letter explicitly referenced by a follow-up letter (2차/재요청)
+    if (best.isFollowUp) {
+      for (const earlier of sentMeta) {
+        if (earlier.id === best.id || repliedSentIds.has(earlier.id)) continue;
+        if (earlier.date > best.date) continue;
+        const daysToRecv = Math.round(
+          (Date.parse(`${recvDate}T00:00:00Z`) - Date.parse(`${earlier.date}T00:00:00Z`)) / 86400000,
+        );
+        if (daysToRecv < 0 || daysToRecv > 30) continue;
+        if (best.party !== 'unknown' && earlier.party !== best.party) continue;
+        if (best.primaryCaseId && earlier.primaryCaseId !== best.primaryCaseId) continue;
+        if (!best.citedDates.has(earlier.date)) continue;
+        pushLink(
+          recv.frontmatter.id,
+          earlier.id,
+          `${earlier.date} 발신(선행) → ${best.date} 재요청·${recvDate} 회신`,
+        );
+      }
+    }
+  }
+
+  return links;
+}
+
 export function inferCaseIdsFromText(
   sourceFolder: string,
   title: string,
   body: string,
 ): string[] {
   const out = new Set<string>();
-  if (CASE_FOLDER_NAMES.has(sourceFolder)) {
-    out.add(`case:${sourceFolder}`);
+  const primary = CASE_FOLDER_NAMES.has(sourceFolder) ? `case:${sourceFolder}` : null;
+  if (primary) {
+    out.add(primary);
   }
   const probe = `${title}\n${body}`;
   for (const c of DEFAULT_CASES) {
@@ -1227,7 +1446,11 @@ export function inferCaseIdsFromText(
       out.add(c.id);
     }
   }
-  return [...out].sort((a, b) => a.localeCompare(b, 'ko'));
+  const sorted = [...out].sort((a, b) => a.localeCompare(b, 'ko'));
+  if (primary) {
+    return [primary, ...sorted.filter((id) => id !== primary)];
+  }
+  return sorted;
 }
 
 export function buildDocMetadata(params: {
@@ -1706,12 +1929,9 @@ export function extractGraphFromVaultDocs(params: {
   }
 
   // 3. Process all vault documents
-  const officialSentByCase = new Map<string, VaultDocRecord[]>();
-  const officialRecvByCase = new Map<string, VaultDocRecord[]>();
-
   for (const doc of params.docs) {
     const fm = doc.frontmatter;
-    const primaryCaseId = fm.caseIds[0] ?? null;
+    const primaryCaseId = resolvePrimaryCaseId(fm);
 
     upsertNode({
       nodeId: fm.id,
@@ -1762,21 +1982,6 @@ export function extractGraphFromVaultDocs(params: {
         dstId: cid,
         origin: fm.reviewStatus === 'curated' ? 'curated' : 'frontmatter',
       });
-    }
-
-    // Track letters for REPLIES_TO chain inference
-    if (fm.docRole === 'official_sent') {
-      for (const cid of fm.caseIds) {
-        const list = officialSentByCase.get(cid) ?? [];
-        list.push(doc);
-        officialSentByCase.set(cid, list);
-      }
-    } else if (fm.docRole === 'official_received') {
-      for (const cid of fm.caseIds) {
-        const list = officialRecvByCase.get(cid) ?? [];
-        list.push(doc);
-        officialRecvByCase.set(cid, list);
-      }
     }
 
     // Explicit repliesTo frontmatter
@@ -2058,37 +2263,15 @@ export function extractGraphFromVaultDocs(params: {
     }
   }
 
-  // 4. Infer official letter REPLIES_TO chains within each case
-  for (const [caseId, sentDocs] of officialSentByCase.entries()) {
-    const recvDocs = (officialRecvByCase.get(caseId) ?? [])
-      .filter((d) => d.frontmatter.issuedOn)
-      .sort((a, b) => (a.frontmatter.issuedOn ?? '').localeCompare(b.frontmatter.issuedOn ?? ''));
-    const sortedSent = [...sentDocs]
-      .filter((d) => d.frontmatter.issuedOn)
-      .sort((a, b) => (a.frontmatter.issuedOn ?? '').localeCompare(b.frontmatter.issuedOn ?? ''));
-
-    for (const recv of recvDocs) {
-      const recvDate = recv.frontmatter.issuedOn!;
-      // Link to the latest prior outbound letter within 30 days whose topic overlaps or is in the same case
-      const prior = sortedSent
-        .filter((s) => s.frontmatter.issuedOn! <= recvDate)
-        .filter((s) => {
-          const days = Math.round(
-            (Date.parse(`${recvDate}T00:00:00Z`) - Date.parse(`${s.frontmatter.issuedOn!}T00:00:00Z`)) / 86400000,
-          );
-          return days >= 0 && days <= 30;
-        })
-        .at(-1);
-      if (prior) {
-        addEdge({
-          srcId: recv.frontmatter.id,
-          predicate: 'REPLIES_TO',
-          dstId: prior.frontmatter.id,
-          origin: 'header_meta',
-          evidenceQuote: `${prior.frontmatter.issuedOn} 발신 → ${recvDate} 회신`,
-        });
-      }
-    }
+  // 4. Infer official letter REPLIES_TO chains (counterparty-aware + cross-folder + follow-up chain)
+  for (const link of inferLetterReplyLinks(params.docs)) {
+    addEdge({
+      srcId: link.recvDocId,
+      predicate: 'REPLIES_TO',
+      dstId: link.sentDocId,
+      origin: 'header_meta',
+      evidenceQuote: link.evidenceQuote,
+    });
   }
 
   // 5. Read-Only ACL: Link Portal ContentGraph docs (_source/)
