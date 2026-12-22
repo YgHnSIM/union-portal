@@ -290,6 +290,20 @@ export class SqliteDecisionRepositories implements DecisionRepositories {
     return res.rows.map((r) => rowToNode(r as unknown as Record<string, unknown>));
   }
 
+  async listChunks(): Promise<KgChunk[]> {
+    const res = await this.client.execute(
+      'SELECT * FROM kg_chunks ORDER BY rowid ASC',
+    );
+    return res.rows.map((r) => ({
+      chunkId: String(r.chunk_id),
+      docNodeId: String(r.doc_node_id),
+      relPath: String(r.rel_path),
+      pageNo: r.page_no !== null && r.page_no !== undefined ? Number(r.page_no) : null,
+      headingPath: String(r.heading_path ?? ''),
+      content: String(r.content),
+    }));
+  }
+
   async listChunksByDoc(docNodeId: string): Promise<KgChunk[]> {
     const res = await this.client.execute({
       sql: 'SELECT * FROM kg_chunks WHERE doc_node_id = ? ORDER BY rowid ASC',

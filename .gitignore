@@ -6,6 +6,7 @@ directory/
 /redirects/
 _site/
 apps/committee/
+apps/decision/
 .env
 .env.local
 

@@ -78,6 +78,7 @@ export interface DecisionRepositories {
   listEdges(filter?: { srcId?: string; dstId?: string; predicate?: string }): Promise<KgEdge[]>;
   searchChunks(query: string, limit?: number): Promise<KgChunkSearchHit[]>;
   searchNodes(query: string, filter?: { kind?: KgNodeKind; caseId?: string; limit?: number }): Promise<KgNode[]>;
+  listChunks(): Promise<KgChunk[]>;
   listChunksByDoc(docNodeId: string): Promise<KgChunk[]>;
   getLatestSyncRun(): Promise<KgSyncRunStats | null>;
 }

@@ -30,7 +30,7 @@ import {
   GENERIC_FAMILY_EVENT_RE,
   PERSONAL_EMAIL_RE,
   PHONE_RE,
-} from './privacy.js';
+} from './privacy-patterns.js';
 import type { DirectoryBundle } from './types.js';
 
 export interface RebuttalRow {
@@ -48,6 +48,8 @@ export interface TreatmentCell {
   employmentGroup: string;
   excerpt: string;
   figures: string[];
+  clauseRef?: string | null;
+  scopeNote?: string | null;
   docId: string;
   issuedOn: string | null;
 }
@@ -256,6 +258,8 @@ export function buildTreatmentComparisonMatrix(
       employmentGroup: String(n.props.employmentGroup ?? ''),
       excerpt: String(n.props.excerpt ?? n.summary),
       figures: Array.isArray(n.props.figures) ? n.props.figures.map(String) : [],
+      clauseRef: typeof n.props.clauseRef === 'string' ? n.props.clauseRef : null,
+      scopeNote: typeof n.props.scopeNote === 'string' ? n.props.scopeNote : null,
       docId: String(n.props.docId ?? ''),
       issuedOn: typeof n.props.issuedOn === 'string' ? n.props.issuedOn : null,
     }))

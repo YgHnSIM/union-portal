@@ -10,7 +10,11 @@
  *   and formatted HTML brief preview.
  */
 
-export function renderDecisionWorkbenchHtml(): string {
+export function renderDecisionWorkbenchHtml(options?: {
+  mode?: 'local' | 'cloud';
+}): string {
+  const isCloud = options?.mode === 'cloud';
+  const scopeBadgeText = isCloud ? '비공개 클라우드' : '로컬 전용';
   return `<!doctype html>
 <html lang="ko">
 <head>
@@ -758,6 +762,35 @@ export function renderDecisionWorkbenchHtml(): string {
     box-shadow: 0 6px 20px rgba(0,0,0,0.22);
   }
   .toast.hidden { display: none; }
+  .auth-gate {
+    position: fixed; inset: 0; z-index: 100;
+    background: var(--canvas);
+    display: flex; align-items: center; justify-content: center;
+    padding: 20px;
+  }
+  .auth-gate.hidden { display: none; }
+  .auth-card {
+    width: 100%; max-width: 400px;
+    background: var(--sheet);
+    border: 1px solid var(--rule);
+    border-top: 4px solid var(--cobalt);
+    padding: 26px 24px;
+    box-shadow: 0 12px 36px rgba(11, 5, 26, 0.14);
+  }
+  .auth-card h2 { font-size: 1.2rem; font-weight: 800; color: var(--ink); margin: 10px 0 6px; }
+  .auth-card p { font-size: var(--text-sm); color: var(--muted); margin-bottom: 16px; }
+  .auth-card input[type="password"] {
+    width: 100%; padding: 11px 12px; min-height: 44px; font-size: 16px;
+    border: 1px solid var(--rule-ui); border-radius: var(--r-ctrl);
+    background: var(--canvas); color: var(--ink); margin-bottom: 10px;
+  }
+  .auth-card .btn.primary { width: 100%; min-height: 44px; font-size: 0.95rem; }
+  .auth-err {
+    margin-top: 10px; padding: 8px 10px; font-size: var(--text-sm);
+    background: var(--crimson-soft); color: var(--crimson);
+    border-radius: var(--r-sharp); font-weight: 700;
+  }
+  .auth-err.hidden { display: none; }
   .muted { color: var(--muted); }
   .hide-sm { display: inline; }
   .show-sm { display: none; }
@@ -850,19 +883,21 @@ export function renderDecisionWorkbenchHtml(): string {
       <div class="brand-text">
         <h1>물류노조 집행부 의사결정 상황실</h1>
         <div class="brand-sub">
-          <span class="scope-pill">로컬 전용</span>
+          <span class="scope-pill">${scopeBadgeText}</span>
           <span id="syncInfo">데이터 연결 확인 중…</span>
         </div>
       </div>
     </div>
     <div class="header-actions">
       <button class="btn subtle icon-only" id="btnTheme" type="button" title="라이트/다크 테마 전환" aria-label="테마 전환">◐</button>
-      <button class="btn subtle" id="btnDistill" type="button" title="Google Drive Work 원본에서 work-md 볼트 비파괴 갱신">
+      ${isCloud
+        ? '<button class="btn subtle" id="btnLogout" type="button" title="세션 잠금 및 로그아웃">잠금</button>'
+        : `<button class="btn subtle" id="btnDistill" type="button" title="Google Drive Work 원본에서 work-md 볼트 비파괴 갱신">
         <span class="hide-sm">원본→MD 갱신</span><span class="show-sm">MD갱신</span>
       </button>
       <button class="btn primary" id="btnSync" type="button" title="work-md 볼트 및 포털 정본에서 지식그래프 재구축">
         <span class="hide-sm">그래프 동기화</span><span class="show-sm">동기화</span>
-      </button>
+      </button>`}
     </div>
   </div>
 </header>
@@ -931,7 +966,19 @@ export function renderDecisionWorkbenchHtml(): string {
 
 <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
+<div class="auth-gate${isCloud ? '' : ' hidden'}" id="authGate" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+  <form class="auth-card" id="authForm">
+    <span class="scope-pill">비공개 클라우드</span>
+    <h2 id="authTitle">물류노조 집행부 의사결정 상황실</h2>
+    <p>내부 교섭·법률 자료 보호를 위해 전용 패스코드로 잠겨 있습니다.</p>
+    <input type="password" id="passcodeInput" autocomplete="current-password" placeholder="패스코드 입력" required>
+    <button type="submit" class="btn primary" id="authSubmitBtn">잠금 해제</button>
+    <div class="auth-err hidden" id="authError"></div>
+  </form>
+</div>
+
 <script>
+var IS_CLOUD = ${isCloud ? 'true' : 'false'};
 var state = {
   tab: 'overview',
   overview: null,
@@ -1100,9 +1147,37 @@ function toast(msg) {
   clearTimeout(window.__toastTimer);
   window.__toastTimer = setTimeout(function () { el.classList.add('hidden'); }, 2800);
 }
+function showAuthGate(message) {
+  if (!IS_CLOUD) return;
+  var gate = document.getElementById('authGate');
+  var errEl = document.getElementById('authError');
+  gate.classList.remove('hidden');
+  if (message) {
+    errEl.textContent = message;
+    errEl.classList.remove('hidden');
+  } else {
+    errEl.textContent = '';
+    errEl.classList.add('hidden');
+  }
+  setTimeout(function () {
+    var inp = document.getElementById('passcodeInput');
+    if (inp) inp.focus();
+  }, 30);
+}
+function hideAuthGate() {
+  var gate = document.getElementById('authGate');
+  var errEl = document.getElementById('authError');
+  gate.classList.add('hidden');
+  errEl.textContent = '';
+  errEl.classList.add('hidden');
+}
 async function api(url, opts) {
   var res = await fetch(url, opts);
-  var data = await res.json();
+  var data = await res.json().catch(function () { return {}; });
+  if (res.status === 401 && IS_CLOUD && url.indexOf('/api/auth/') !== 0) {
+    showAuthGate('세션이 만료되었습니다. 패스코드를 다시 입력하세요.');
+    throw new Error(data.error || '인증이 필요합니다.');
+  }
   if (!res.ok) throw new Error(data.error || ('요청 실패 (' + res.status + ')'));
   return data;
 }
@@ -1613,27 +1688,44 @@ async function renderNorms() {
     var data = await api('/api/council-terms');
     var m = data.treatmentMatrix;
     body.innerHTML =
-      '<div class="filter-bar"><select class="ctrl" id="termCat"><option value="">전체 처우 항목 (' + m.cells.length + '건)</option>' +
-        m.categories.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') +
-      '</select></div><div id="termTable"></div>';
-    var drawTerms = function (cat) {
-      var cells = cat ? m.cells.filter(function (c) { return c.termCategory === cat; }) : m.cells;
+      '<div class="filter-bar">' +
+        '<select class="ctrl" id="termCat"><option value="">전체 처우 항목 (' + m.cells.length + '건)</option>' +
+          m.categories.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') +
+        '</select>' +
+        '<select class="ctrl" id="termGroup"><option value="">전체 고용형태</option>' +
+          m.groups.map(function (g) { return '<option value="' + esc(g) + '">' + esc(g) + '</option>'; }).join('') +
+        '</select>' +
+      '</div><div id="termTable"></div>';
+    var drawTerms = function () {
+      var cat = document.getElementById('termCat').value;
+      var grp = document.getElementById('termGroup').value;
+      var cells = m.cells.filter(function (c) {
+        if (cat && c.termCategory !== cat) return false;
+        if (grp && c.employmentGroup !== grp) return false;
+        return true;
+      });
       var target = document.getElementById('termTable');
-      target.innerHTML = '<div class="table-wrap"><table class="ledger">' +
+      target.innerHTML = cells.length === 0
+        ? '<div class="empty-box">조건에 맞는 처우 항목이 없습니다.</div>'
+        : '<div class="table-wrap"><table class="ledger">' +
         '<thead><tr><th>연도</th><th>항목</th><th>고용형태</th><th>협정 발췌</th><th>원문</th></tr></thead>' +
         '<tbody>' + cells.map(function (c) {
+          var metaTags = '';
+          if (c.clauseRef) metaTags += '<span class="tag logistics">' + esc(c.clauseRef) + '</span> ';
+          if (c.scopeNote) metaTags += '<span class="tag ochre">' + esc(c.scopeNote) + '</span>';
           return '<tr>' +
             '<td data-label="연도" class="num">' + esc(c.year) + '</td>' +
             '<td data-label="항목"><span class="tag cobalt">' + esc(c.termCategory) + '</span></td>' +
             '<td data-label="고용형태"><strong>' + esc(c.employmentGroup) + '</strong></td>' +
-            '<td data-label="협정 발췌">' + esc(c.excerpt) + '</td>' +
+            '<td data-label="협정 발췌">' + (metaTags ? '<div style="margin-bottom:4px;display:flex;flex-wrap:wrap;gap:4px;">' + metaTags + '</div>' : '') + esc(c.excerpt) + '</td>' +
             '<td data-label="원문"><button type="button" class="btn sm" data-open-doc="' + esc(c.docId) + '">보기</button></td>' +
           '</tr>';
         }).join('') + '</tbody></table></div>';
       bindDocButtons(target);
     };
-    document.getElementById('termCat').addEventListener('change', function (e) { drawTerms(e.target.value); });
-    drawTerms('');
+    document.getElementById('termCat').addEventListener('change', drawTerms);
+    document.getElementById('termGroup').addEventListener('change', drawTerms);
+    drawTerms();
   } else {
     body.innerHTML =
       '<form class="filter-bar" id="cForm">' +
@@ -2040,7 +2132,7 @@ async function renderBrief() {
         '</select>' : '') +
         '<label class="check-pill"><input type="checkbox" id="briefRedact" checked> 외부 공유용 비식별 (실명·연락처 마스킹)</label>' +
         '<button type="button" class="btn primary" id="btnGenBrief">브리프 생성</button>' +
-        '<button type="button" class="btn" id="btnSaveBrief">파일 저장</button>' +
+        (IS_CLOUD ? '' : '<button type="button" class="btn" id="btnSaveBrief">파일 저장</button>') +
         '<button type="button" class="btn subtle" id="btnCopyBrief">복사</button>' +
         '<button type="button" class="btn subtle" id="btnPrintBrief">인쇄</button>' +
       '</div>' +
@@ -2090,7 +2182,8 @@ async function renderBrief() {
     }
   };
   document.getElementById('btnGenBrief').addEventListener('click', function () { runBrief(false); });
-  document.getElementById('btnSaveBrief').addEventListener('click', function () { runBrief(true); });
+  var saveBriefBtn = document.getElementById('btnSaveBrief');
+  if (saveBriefBtn) saveBriefBtn.addEventListener('click', function () { runBrief(true); });
   document.getElementById('btnCopyBrief').addEventListener('click', async function () {
     if (!state.lastBrief) return toast('먼저 브리프를 생성하세요.');
     await navigator.clipboard.writeText(state.lastBrief.markdown);
@@ -2131,36 +2224,100 @@ document.querySelectorAll('#topTabs button, #bottomTabs button').forEach(functio
   b.addEventListener('click', function () { switchTab(b.getAttribute('data-tab')); });
 });
 
-document.getElementById('btnSync').addEventListener('click', async function () {
-  var btn = document.getElementById('btnSync');
-  var orig = btn.innerHTML;
-  setBusy(btn, true, '동기화…', orig);
-  try {
-    var st = await api('/api/sync', { method: 'POST' });
-    await loadOverview();
-    state.caseData = null;
-    toast('동기화 완료: 노드 ' + st.nodesCount.toLocaleString('ko-KR') + ', 관계 ' + st.edgesCount.toLocaleString('ko-KR'));
-    await switchTab(state.tab);
-  } catch (err) {
-    toast('동기화 실패: ' + err.message);
-  } finally {
-    setBusy(btn, false, '', orig);
-  }
-});
+var btnSyncEl = document.getElementById('btnSync');
+if (btnSyncEl) {
+  btnSyncEl.addEventListener('click', async function () {
+    var btn = btnSyncEl;
+    var orig = btn.innerHTML;
+    setBusy(btn, true, '동기화…', orig);
+    try {
+      var st = await api('/api/sync', { method: 'POST' });
+      await loadOverview();
+      state.caseData = null;
+      toast('동기화 완료: 노드 ' + st.nodesCount.toLocaleString('ko-KR') + ', 관계 ' + st.edgesCount.toLocaleString('ko-KR'));
+      await switchTab(state.tab);
+    } catch (err) {
+      toast('동기화 실패: ' + err.message);
+    } finally {
+      setBusy(btn, false, '', orig);
+    }
+  });
+}
 
-document.getElementById('btnDistill').addEventListener('click', async function () {
-  var btn = document.getElementById('btnDistill');
-  var orig = btn.innerHTML;
-  setBusy(btn, true, '갱신 중…', orig);
-  try {
-    var res = await api('/api/distill', { method: 'POST' });
-    toast('MD 갱신 완료: ' + res.docsWritten + '건 작성 (수기보호 ' + res.docsSkippedCurated + '건)');
-  } catch (err) {
-    toast('갱신 실패: ' + err.message);
-  } finally {
-    setBusy(btn, false, '', orig);
-  }
-});
+var btnDistillEl = document.getElementById('btnDistill');
+if (btnDistillEl) {
+  btnDistillEl.addEventListener('click', async function () {
+    var btn = btnDistillEl;
+    var orig = btn.innerHTML;
+    setBusy(btn, true, '갱신 중…', orig);
+    try {
+      var res = await api('/api/distill', { method: 'POST' });
+      toast('MD 갱신 완료: ' + res.docsWritten + '건 작성 (수기보호 ' + res.docsSkippedCurated + '건)');
+    } catch (err) {
+      toast('갱신 실패: ' + err.message);
+    } finally {
+      setBusy(btn, false, '', orig);
+    }
+  });
+}
+
+var btnLogoutEl = document.getElementById('btnLogout');
+if (btnLogoutEl) {
+  btnLogoutEl.addEventListener('click', async function () {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch (e) {}
+    state.overview = null;
+    state.caseData = null;
+    state.graphData = null;
+    state.lastBrief = null;
+    state.drawerDoc = null;
+    document.getElementById('passcodeInput').value = '';
+    document.getElementById('tabContent').innerHTML = '';
+    document.getElementById('syncInfo').textContent = '잠금됨';
+    showAuthGate('');
+  });
+}
+
+var authFormEl = document.getElementById('authForm');
+if (authFormEl) {
+  authFormEl.addEventListener('submit', async function (e) {
+    e.preventDefault();
+    var inp = document.getElementById('passcodeInput');
+    var btn = document.getElementById('authSubmitBtn');
+    var errEl = document.getElementById('authError');
+    var passcode = inp.value;
+    if (!passcode) return;
+    var orig = btn.innerHTML;
+    setBusy(btn, true, '확인 중…', orig);
+    errEl.classList.add('hidden');
+    try {
+      var res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: passcode }),
+      });
+      var data = await res.json().catch(function () { return {}; });
+      if (!res.ok) {
+        errEl.textContent = data.error || '패스코드가 올바르지 않습니다.';
+        errEl.classList.remove('hidden');
+        inp.value = '';
+        inp.focus();
+        return;
+      }
+      inp.value = '';
+      hideAuthGate();
+      await loadOverview();
+      renderOverview();
+      toast('잠금이 해제되었습니다.');
+    } catch (err) {
+      errEl.textContent = '연결 오류: ' + err.message;
+      errEl.classList.remove('hidden');
+    } finally {
+      setBusy(btn, false, '', orig);
+    }
+  });
+}
 
 document.getElementById('btnClearSearch').addEventListener('click', function () {
   document.getElementById('globalQuery').value = '';
@@ -2212,10 +2369,24 @@ document.getElementById('globalSearchForm').addEventListener('submit', async fun
 
 (async function init() {
   try {
+    if (IS_CLOUD) {
+      var meRes = await fetch('/api/auth/me');
+      var me = await meRes.json().catch(function () { return {}; });
+      if (!meRes.ok || !me.authenticated) {
+        document.getElementById('syncInfo').textContent = '잠금됨';
+        showAuthGate('');
+        return;
+      }
+      hideAuthGate();
+    }
     await loadOverview();
     renderOverview();
   } catch (err) {
-    document.getElementById('tabContent').innerHTML = '<section class="sheet"><div class="empty-box">초기화 오류: ' + esc(err.message) + '</div></section>';
+    if (IS_CLOUD) {
+      showAuthGate('초기화 오류: ' + err.message);
+    } else {
+      document.getElementById('tabContent').innerHTML = '<section class="sheet"><div class="empty-box">초기화 오류: ' + esc(err.message) + '</div></section>';
+    }
   }
 })();
 </script>

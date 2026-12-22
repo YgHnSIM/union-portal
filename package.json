@@ -18,6 +18,7 @@
     "decision:audit": "tsx src/cli/index.ts decision audit-md",
     "decision:sync": "tsx src/cli/index.ts decision sync",
     "decision:serve": "tsx src/cli/index.ts decision serve",
+    "decision:push": "tsx src/cli/index.ts decision push",
     "decision:mcp": "tsx src/cli/index.ts decision mcp",
     "export:public": "tsx src/cli/index.ts export-public",
     "audit:privacy": "tsx src/cli/index.ts audit-privacy",

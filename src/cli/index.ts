@@ -13,6 +13,7 @@ import type {
 import { type PdfPaperSize, generateDocumentPdf } from '../pdf/generate-pdf.js';
 import { buildInternalReports } from '../reports/build-internal-reports.js';
 import { runPrivacyAudit } from '../services/audit-privacy.js';
+import { pushDecisionToCloud } from '../services/decision-cloud-push.js';
 import { DecisionService } from '../services/decision-service.js';
 import { exportDirectoryMarkdown } from '../services/export-markdown.js';
 import { exportPublicProjection } from '../services/export-public.js';
@@ -332,6 +333,32 @@ async function main(): Promise<void> {
         } else {
           console.log(brief.markdown);
         }
+        return;
+      }
+
+      if (sub === 'push') {
+        const dryRun = parsed.flags.has('dry-run');
+        const redactPii = parsed.flags.has('redact');
+        const baseUrl = flagOne(parsed, 'url') ?? readEnvKey('DECISION_CLOUD_URL') ?? '';
+        const secret = flagOne(parsed, 'secret') ?? readEnvKey('DECISION_SYNC_SECRET') ?? '';
+        const opCommitteeQuorum = await decisionService.getOpCommitteeQuorum();
+        const directoryBundle =
+          redactPii && readOnlyUnion?.people
+            ? await readOnlyUnion.people.getDirectoryBundle()
+            : null;
+        const result = await pushDecisionToCloud({
+          decisionRepos: decConn.repos,
+          mdVault,
+          opCommitteeQuorum,
+          baseUrl,
+          secret,
+          redactPii,
+          directoryBundle,
+          dryRun,
+        });
+        console.log(
+          `${result.dryRun ? '[DRY-RUN] ' : ''}클라우드 동기화 완료 (${result.target}): nodes=${result.nodesCount}, edges=${result.edgesCount}, chunks=${result.chunksCount}, docs=${result.docsCount}, requests=${result.requestsSent}, redacted=${result.redacted}`,
+        );
         return;
       }
 

@@ -7,12 +7,19 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { handleDecisionMcpRequest, DECISION_MCP_TOOLS } from '../src/decision/mcp-server.js';
 import { startDecisionWorkbenchServer } from '../src/decision/server.js';
-import { parseDecisionMarkdown, serializeDecisionMarkdown } from '../src/domain/decision-markdown.js';
+import {
+  extractTreatmentTermsFromAgreement,
+  parseDecisionMarkdown,
+  serializeDecisionMarkdown,
+} from '../src/domain/decision-markdown.js';
 import {
   canonicalNormId,
   normalizeKoreanLawName,
+  type VaultDocRecord,
   type WorkDocFrontmatter,
 } from '../src/domain/decision-ontology.js';
+import { renderDecisionWorkbenchHtml } from '../src/decision/ui.js';
+import { pushDecisionToCloud, signDecisionSyncPayload } from '../src/services/decision-cloud-push.js';
 import { DecisionService } from '../src/services/decision-service.js';
 import { MemberService } from '../src/services/member-service.js';
 import { syncMasterConfig } from '../src/services/sync-config.js';
@@ -405,6 +412,316 @@ test('Work -> work-md distill(비파괴·curated 보호) -> KG sync -> 검색·�
   } finally {
     decConn.close();
     unionConn.close();
+    await fs.rm(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+  }
+});
+
+function makeSyntheticAgreement(
+  id: string,
+  title: string,
+  docRole: 'wage_agreement' | 'side_agreement',
+  issuedOn: string,
+  body: string,
+): VaultDocRecord {
+  return {
+    relPath: `docs/규범/${docRole === 'wage_agreement' ? '임금협약' : '별도합의'}/sample.md`,
+    frontmatter: {
+      id,
+      title,
+      vaultAxis: '규범',
+      sourceFolder: docRole === 'wage_agreement' ? '임금협약' : '단체협약 외의 별도 합의사항',
+      caseIds: [],
+      topicIds: [],
+      docRole,
+      issuedOn,
+      datePrecision: 'exact_day',
+      caseNumbers: [],
+      repliesTo: [],
+      citesNorms: [],
+      citesPrecedents: [],
+      extractMethod: 'paired_md',
+      reviewStatus: 'auto',
+      summary: title,
+      rawArtifacts: [],
+      distilledAt: '2026-12-22T00:00:00Z',
+    },
+    body,
+  };
+}
+
+test('처우 시계열 추출은 조문별 적용범위를 준수하고 가족수당 오연결·동일연도 덮어쓰기·미합의 오탐을 방지한다', () => {
+  // 1. 2025-12-31 정규직 임금협정서 구조: 제8조가 제2조·제4조·제5조만 공무직·기간제에 확대 적용
+  const reg2025 = makeSyntheticAgreement(
+    'doc:임금협약:2025-12-31_임금협정서_정규직_임금및근로조건(2025년)',
+    '2025년도 정규직 임금 및 2026년도 근로조건 개선에 관한 협정서',
+    'wage_agreement',
+    '2025-12-31',
+    `# 2025년도 정규직 임금 및 2026년도 근로조건 개선에 관한 협정서
+
+- **체결일**: 2025. 12. 31.
+- **원본 파일명**: \`sample.pdf\`
+
+## 노사협정서
+
+### 전문
+(재)가상지원단과 가상노동조합은 2025년도 정규직 임금 및 근로조건에 대해서 다음과 같이 협정한다.
+
+### - 다 음 -
+
+**제1조(기본연봉)** ① 2025년 정규직 임금인상은 기본급을 3% 인상한다.
+② 재직 중인 직원에 대하여 월 80만원을 기본급에서 직무급으로 전환한다. 직무급으로 전환된 금액은 통상임금, 평균임금, 경영평가성과급 산정 시 포함한다.
+③ 제1항 지급 대상은 재직자(2025. 6. 30.자 정년퇴직 후 촉탁직으로 전환된 자 포함)에 한한다.
+
+**제2조(출산축하금)** 출산축하금을 복지포인트로 지급한다.
+1. 첫째자녀: 100만원
+
+**제3조(가족수당)** 가족수당을 다음 각 호의 금액과 같이 가산하여 지급한다.
+1. 첫째자녀: 2만원
+2. 둘째자녀: 1만원
+3. 셋째자녀 이후: 1만원
+
+**제4조(장기재직휴가)** 장기재직휴가를 신설한다.
+1. 10년 이상 재직자: 5일
+
+**제8조(적용범위)** 본 합의서 내용 중 제2조, 제4조 및 제5조는 정규직 외 공무직, 입사 후 3개월 이상 근무한 기간제근로자에게도 적용한다.
+
+**제9조(적용시기)** 본 합의서 내용 중 제1조를 제외한 내용은 2026. 1. 1.자로 적용한다.
+
+## 서명
+| 이사장 홍길동 | 위원장 김철수 |
+`,
+  );
+  const terms2025 = extractTreatmentTermsFromAgreement(reg2025);
+  const fam2025 = terms2025.filter((t) => t.termCategory === '가족수당');
+  assert.deepEqual(
+    fam2025.map((t) => t.employmentGroup),
+    ['정규직'],
+    '가족수당은 제8조 확대적용 제외 조항이므로 정규직 단독이어야 한다',
+  );
+  assert.ok(fam2025[0]!.scopeNote?.includes('제8조'));
+  assert.ok(fam2025[0]!.scopeNote?.includes('제외'));
+  assert.ok(fam2025[0]!.excerpt.includes('첫째자녀: 2만원'), '조문 내 번호 호(號)가 보존되어야 한다');
+
+  const birthGroups = terms2025
+    .filter((t) => t.termCategory === '출산축하금')
+    .map((t) => t.employmentGroup)
+    .sort();
+  const leaveGroups = terms2025
+    .filter((t) => t.termCategory === '장기재직휴가')
+    .map((t) => t.employmentGroup)
+    .sort();
+  assert.deepEqual(birthGroups, ['공무직', '기간제', '정규직']);
+  assert.deepEqual(leaveGroups, ['공무직', '기간제', '정규직']);
+
+  assert.deepEqual(
+    terms2025.filter((t) => t.termCategory === '기본연봉').map((t) => t.employmentGroup),
+    ['정규직'],
+  );
+  assert.deepEqual(
+    terms2025.filter((t) => t.termCategory === '직무수당').map((t) => t.employmentGroup),
+    ['정규직'],
+  );
+  assert.equal(
+    terms2025.filter((t) => t.termCategory === '성과급평균임금').length,
+    0,
+    '직무급 전환 문구의 평균임금·경영평가성과급 나열은 성과급평균임금으로 오탐되면 안 된다',
+  );
+
+  // 2. 동일 연도 2022 공무직("국제정규직" + 유급병가 일액 미공제) vs 2022 정규직(가족수당·병가) 분리
+  const gong2022 = makeSyntheticAgreement(
+    'doc:임금협약:2022-02-22_노사합의서_공무직_임금(2022년)',
+    '2022년도 노사합의서 [공무직]',
+    'wage_agreement',
+    '2022-02-22',
+    `# 2022년도 노사합의서 [공무직]
+
+## 노사합의서
+
+### - 다 음 -
+
+1. 공무직근로자 보수표 기본연봉을 인상한다.
+※ 단시간근로자의 경우는 통상근로자 보수에 비례하여 지급한다.
+4. 가족수당 지급 시 둘째자녀 가족수당 가산금으로 매월 4만원을 지급한다.
+5. 입사 후 3개월이 지난 시점부터 직무수당과 가족수당을 지급한다. 단 단시간근로자의 직무수당과 가족수당지급은 소정근로시간에 비례해서 지급한다.
+8. 국제직 중 사무장 직무 수행 근로자는 국제정규직 정원확보 후 배치할 때까지 직무수당을 21만원으로 한다.
+9. 유급병가를 사용할 경우 식비, 근속수당, 직무수당, 가족수당에서 일액을 감하지 아니한다.
+`,
+  );
+  const reg2022 = makeSyntheticAgreement(
+    'doc:단체협약 외의 별도 합의사항:2022-03-25_노사합의서_정규직_임금(가족수당및병가)',
+    '2022년도 노사합의서 (정규직)',
+    'side_agreement',
+    '2022-03-25',
+    `# 2022년도 노사합의서 (정규직)
+
+## 본문
+1. 가족수당 지급 시 둘째자녀 가족수당 가산금으로 매월 4만원을 지급한다.
+2. 유급병가를 사용할 경우 식비, 근속수당, 직무수당, 가족수당, 성과연봉에서 일액을 감하지 아니한다.
+`,
+  );
+  const termsGong2022 = extractTreatmentTermsFromAgreement(gong2022);
+  const termsReg2022 = extractTreatmentTermsFromAgreement(reg2022);
+  assert.equal(
+    termsGong2022.filter((t) => t.employmentGroup === '정규직').length,
+    0,
+    '국제정규직 언급으로 정규직이 오염되면 안 된다',
+  );
+  assert.equal(
+    termsGong2022.filter((t) => t.termCategory === '식대·정액급식비').length,
+    0,
+    '유급병가 일액 미공제 문구는 식대·정액급식비로 오탐되면 안 된다',
+  );
+  assert.equal(
+    termsReg2022.filter((t) => t.termCategory === '식대·정액급식비').length,
+    0,
+  );
+  const gongFamId = termsGong2022.find((t) => t.termCategory === '가족수당' && t.employmentGroup === '공무직')?.termId;
+  const regFamId = termsReg2022.find((t) => t.termCategory === '가족수당' && t.employmentGroup === '정규직')?.termId;
+  assert.ok(gongFamId && regFamId && gongFamId !== regFamId);
+  assert.notEqual(
+    gongFamId,
+    termsReg2022.find((t) => t.termCategory === '가족수당')?.termId,
+  );
+
+  // 3. 2열 협의결과표: 미합의/현행유지/추후논의 제외 및 "공무직과 동일하게" 비교 표현 오염 방지
+  const pendingTable = makeSyntheticAgreement(
+    'doc:단체협약 외의 별도 합의사항:2025-02-28_노사협정서_근로조건협의결과',
+    '노사협정서 (근로조건에 관한 사항)',
+    'side_agreement',
+    '2025-02-28',
+    `## 협의 결과
+
+| 협 의(안) | 협의 결과 |
+| :--- | :--- |
+| ○ 식비를 현 14만원에서 20만원으로 인상 | ○ 현행유지 |
+| ○ 소포위탁팀장 직무수당 개편 | ○ 추후논의 |
+| ○ 무사고 보로금 확대 | ○ 수용 곤란 |
+`,
+  );
+  assert.equal(extractTreatmentTermsFromAgreement(pendingTable).length, 0);
+
+  const agreedTable = makeSyntheticAgreement(
+    'doc:단체협약 외의 별도 합의사항:2024-02-05_노사협정서_일반정규직_복리후생',
+    '노사협정서 (일반정규직)',
+    'side_agreement',
+    '2024-02-05',
+    `## 협의 결과
+
+| 안 건 | 협의 결과 |
+| :--- | :--- |
+| **<조합측>**<br>○ 정규직과 공무직 복지수준 차별해소<br>- 공무직 복지포인트 정규직과 동일하게 적용<br>- 정규직 명절보로금 공무직과 동일하게 지급액 상향 (연 110만원) | **<합의>**<br>- 정규직과 동일하게 복지포인트를 배정한다.<br>- 총 인건비 내에서 명절보로금을 공무직과 동일하게 지급하되 3년에 걸쳐 상향한다. |
+`,
+  );
+  const agreedTerms = extractTreatmentTermsFromAgreement(agreedTable);
+  assert.deepEqual(
+    agreedTerms.filter((t) => t.termCategory === '명절보로금').map((t) => t.employmentGroup),
+    ['정규직'],
+  );
+  assert.deepEqual(
+    agreedTerms.filter((t) => t.termCategory === '복지포인트').map((t) => t.employmentGroup),
+    ['공무직'],
+  );
+});
+
+test('클라우드 UI 모드 렌더링 및 HMAC 청크 푸시 프로토콜을 검증한다', async () => {
+  const cloudHtml = renderDecisionWorkbenchHtml({ mode: 'cloud' });
+  assert.ok(cloudHtml.includes('비공개 클라우드'));
+  assert.ok(cloudHtml.includes('id="authGate"'));
+  assert.ok(cloudHtml.includes('id="btnLogout"'));
+  assert.ok(!cloudHtml.includes('id="btnDistill"'));
+  assert.ok(!cloudHtml.includes('id="btnSync"'));
+  const scripts = [...cloudHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  assert.ok(scripts.length >= 2);
+  for (const sm of scripts) {
+    assert.doesNotThrow(() => new Function(sm[1]!));
+  }
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'union-cloud-push-'));
+  const decConn = await openDecisionDbConnection(path.join(tmp, 'decision.db'), DECISION_MIG_DIR);
+  const mdRoot = path.join(tmp, 'work-md');
+  const mdVault = new LocalWorkMdVault(mdRoot);
+  try {
+    const sampleDoc = makeSyntheticAgreement(
+      'doc:임금협약:2025-12-31_샘플',
+      '샘플 임금협정서',
+      'wage_agreement',
+      '2025-12-31',
+      '# 샘플\n본문 텍스트입니다.\n',
+    );
+    await mdVault.writeDoc(sampleDoc);
+    await decConn.repos.replaceGraph({
+      nodes: [
+        {
+          nodeId: 'case:원청교섭',
+          kind: 'case',
+          label: '원청교섭',
+          caseId: 'case:원청교섭',
+          summary: '테스트',
+          props: {},
+          origin: 'curated',
+          updatedAt: '2026-12-22T00:00:00Z',
+        },
+      ],
+      edges: [],
+      chunks: [
+        {
+          chunkId: 'c1',
+          docNodeId: sampleDoc.frontmatter.id,
+          relPath: sampleDoc.relPath,
+          pageNo: 1,
+          headingPath: '샘플',
+          content: '본문 텍스트입니다.',
+        },
+      ],
+      stats: {
+        syncedAt: '2026-12-22T00:00:00Z',
+        docsCount: 1,
+        casesCount: 1,
+        nodesCount: 1,
+        edgesCount: 0,
+        chunksCount: 1,
+        portalLinked: 0,
+        financeLinked: 0,
+      },
+    });
+
+    const calledEndpoints: string[] = [];
+    const secret = 'test-secret-key';
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      calledEndpoints.push(url.pathname);
+      const headers = new Headers(init?.headers);
+      const ts = headers.get('X-Decision-Sync-Timestamp') ?? '';
+      const sig = headers.get('X-Decision-Sync-Signature') ?? '';
+      const rawBody = String(init?.body ?? '');
+      assert.equal(sig, signDecisionSyncPayload(secret, ts, rawBody));
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+
+    const res = await pushDecisionToCloud({
+      decisionRepos: decConn.repos,
+      mdVault,
+      opCommitteeQuorum: { votingCount: 9, observerCount: 2, quorumRequired: 5 },
+      baseUrl: 'https://example.pages.dev',
+      secret,
+      fetchImpl: mockFetch,
+    });
+    assert.deepEqual(calledEndpoints, [
+      '/api/sync/begin',
+      '/api/sync/nodes',
+      '/api/sync/chunks',
+      '/api/sync/docs',
+      '/api/sync/commit',
+    ]);
+    assert.equal(res.nodesCount, 1);
+    assert.equal(res.chunksCount, 1);
+    assert.equal(res.docsCount, 1);
+    assert.equal(res.requestsSent, 5);
+  } finally {
+    decConn.close();
     await fs.rm(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
   }
 });

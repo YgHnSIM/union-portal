@@ -116,28 +116,656 @@ const NORM_CITATION_RE =
 
 const PRINCIPAL_REF_RE = /우정사업본부|우본|공생협의체|시설관리단|시설지원단|유관기관/;
 
-const EMPLOYMENT_GROUPS: ReadonlyArray<{ key: string; patterns: RegExp[] }> = [
-  { key: '정규직', patterns: [/일반\s*정규직|정규직/] },
-  { key: '공무직', patterns: [/공무직|무기계약직/] },
-  { key: '기간제', patterns: [/기간제/] },
-  { key: '단시간', patterns: [/단시간/] },
-  { key: '소포위탁', patterns: [/소포위탁|위탁배달/] },
-  { key: '직원직종', patterns: [/직원직종/] },
-];
-
 const TERM_CATEGORIES: ReadonlyArray<{ key: string; patterns: RegExp[] }> = [
-  { key: '기본연봉', patterns: [/기본연봉|임금인상|보수표/] },
-  { key: '직무수당', patterns: [/직무수당|직무급/] },
+  { key: '기본연봉', patterns: [/기본연봉|기본급.{0,15}인상|임금\s*인상|임금은.{0,20}인상|보수표.{0,15}인상|호봉에.{0,15}인상/] },
+  { key: '직무수당', patterns: [/직무수당|직무급|직무가산급/] },
   { key: '식대·정액급식비', patterns: [/식대|식비|정액급식비|급식비/] },
-  { key: '명절보로금', patterns: [/명절\s*보로금|보로금|명절상여금/] },
+  { key: '명절보로금', patterns: [/명절\s*보로금|명절상여금/] },
   { key: '가족수당', patterns: [/가족수당/] },
   { key: '병가', patterns: [/유급병가|병가/] },
-  { key: '보상휴가', patterns: [/보상휴가/] },
+  { key: '보상휴가', patterns: [/보상\s*휴가/] },
   { key: '임금피크제', patterns: [/임금피크제/] },
-  { key: '성과급평균임금', patterns: [/성과급.*평균임금|평균임금.*성과급/] },
+  { key: '성과급평균임금', patterns: [/성과급(?:의|을)?\s*평균임금|평균임금\s*(?:산입|계산)[^\n.]{0,30}성과급/] },
   { key: '근로시간면제', patterns: [/근로시간\s*면제|타임오프/] },
   { key: '유급휴일', patterns: [/유급휴일|창립기념일/] },
+  { key: '복지포인트', patterns: [/복지\s*포인트/] },
+  { key: '출산축하금', patterns: [/출산\s*축하금/] },
+  { key: '장기재직휴가', patterns: [/장기\s*재직\s*휴가/] },
 ];
+
+export interface ExtractedTreatmentTerm {
+  termId: string;
+  year: string;
+  employmentGroup: string;
+  termCategory: string;
+  excerpt: string;
+  figures: string[];
+  clauseRef: string | null;
+  scopeNote: string | null;
+  docId: string;
+  issuedOn: string | null;
+  tier: 'wage_agreement' | 'side_agreement';
+}
+
+const META_BULLET_RE =
+  /^-\s*\*\*(?:체결일|당사자|원본\s*파일명|유효기간|효력\s*발생일|시행\s*시기|소급\s*적용|개정\s*대상|수정\s*대상|연계\s*문서|작성\s*시기)\*\*\s*:/;
+const BOILERPLATE_SECTION_RE =
+  /^(?:노사합의서|노사협정서|본문|전문|-\s*전\s*문\s*-|-\s*다\s*음\s*-|-\s*아\s*래\s*-|20\d{2}년도?\s*(?:임금협정서|노사합의서|노사협정서).*)$/;
+const ARTICLE_HEAD_RE =
+  /^(?:#{1,4}\s+)?\*{0,2}(제\d+조(?:의\d+)?)\s*(?:\(([^)]+)\)|【([^】]+)】|\[([^\]]+)\])\*{0,2}/;
+const ROMAN_HEAD_RE = /^(?:#{3,4}\s+)?\*{0,2}([ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]\.\s*.+?)\*{0,2}$/;
+const META_CLAUSE_TITLE_RE =
+  /^(?:적용\s*범위|적용\s*대상|적용\s*시기|시행\s*시기|유효\s*기간|보충\s*합의|통지\s*의무|목적)$/;
+const SCOPE_CLAUSE_TITLE_RE = /^(?:적용\s*범위|적용\s*대상)$/;
+const NON_AGREED_RESULT_RE =
+  /현행유지|추후논의|추후\s*논의|수용\s*곤란|미합의|관련법령[^\n]*개정시|신규수당\s*신설\s*금지|검토\s*중/;
+
+const CLAUSE_GROUP_RULES: ReadonlyArray<{ key: string; re: RegExp; isPrimary: boolean }> = [
+  { key: '정규직', re: /일반\s*정규직|정규직|성과연봉제|연봉제\s*직원|호봉제\s*직원|기술급/, isPrimary: true },
+  { key: '공무직', re: /공무직|무기계약직/, isPrimary: true },
+  { key: '기간제', re: /기간제/, isPrimary: true },
+  { key: '단시간', re: /단시간|주\s*40시간\s*미만|전일제\s*외[^\n.]{0,20}(?:비례|근무시간)/, isPrimary: false },
+  { key: '소포위탁', re: /소포위탁|위탁배달/, isPrimary: true },
+  { key: '촉탁직', re: /촉탁직/, isPrimary: true },
+];
+
+const DOC_DEFAULT_GROUP_RULES: ReadonlyArray<{ key: string; re: RegExp }> = [
+  { key: '소포위탁', re: /소포위탁|위탁배달/ },
+  { key: '정규직', re: /일반\s*정규직|정규직|기술급|성과연봉제/ },
+  { key: '공무직', re: /공무직|무기계약직/ },
+  { key: '기간제', re: /기간제/ },
+  { key: '단시간', re: /단시간/ },
+];
+
+function uniqueStrings(items: ReadonlyArray<string>): string[] {
+  return [...new Set(items.filter(Boolean))];
+}
+
+function detectDocDefaultGroups(text: string): string[] {
+  const cleaned = text.replace(/※[^\n]*/g, '').replace(/\*?\(※[^)]*\)\*?/g, '');
+  if (/소포위탁|위탁배달/.test(cleaned)) return ['소포위탁'];
+  return DOC_DEFAULT_GROUP_RULES.filter((r) => r.key !== '소포위탁' && r.re.test(cleaned)).map((r) => r.key);
+}
+
+function sanitizeClauseForRecipients(text: string): { cleaned: string; excluded: Set<string> } {
+  const excluded = new Set<string>();
+  const lines = text
+    .split(/\r?\n/)
+    .filter((l) => !/^>\s*\*/.test(l.trim()))
+    .map((l) => l.replace(/^(?:\*\s*)+/, ''));
+  let cleaned = lines.join('\n');
+
+  // Remove comparisons and non-recipient references
+  cleaned = cleaned
+    .replace(/(?:일반\s*)?(?:정규직|공무직|무기계약직|기간제|단시간)(?:근로자)?(?:과|와)\s*동일[^\s,.]*/g, '')
+    .replace(/(?:일반\s*)?(?:정규직|공무직|무기계약직|기간제|단시간)(?:근로자)?(?:과|와)의\s*차별(?:을)?\s*(?:해소|철폐|시정)[^\s,.]*/g, '')
+    .replace(/국제정규직/g, '')
+    .replace(/정규직\s*(?:급여인상률|임금인상률|전환제도?|정원)/g, '')
+    .replace(/정규직\s*정년퇴직\s*후[,\s]*재고용된/g, '')
+    .replace(/\([^)]*정년퇴직\s*후\s*촉탁직[^)]*\)/g, '')
+    .replace(/정년퇴직\s*후\s*촉탁직으로\s*전환된\s*자\s*포함/g, '');
+
+  // Detect explicit exclusions such as "기간제근로자는 제외"
+  const exRe = /(정규직|공무직|무기계약직|기간제|단시간|촉탁직)[^\n.]{0,16}(?:제외|해당\s*없)/g;
+  for (const m of cleaned.matchAll(exRe)) {
+    const raw = m[1]!;
+    excluded.add(raw === '무기계약직' ? '공무직' : raw);
+  }
+  cleaned = cleaned.replace(exRe, '');
+
+  // Also strip generic "보직자(는) 제외"
+  cleaned = cleaned.replace(/보직자는?\s*제외/g, '');
+
+  return { cleaned, excluded };
+}
+
+function matchClauseGroups(text: string): { matched: string[]; excluded: Set<string> } {
+  const { cleaned, excluded } = sanitizeClauseForRecipients(text);
+  const matched = CLAUSE_GROUP_RULES.filter((r) => r.re.test(cleaned)).map((r) => r.key);
+  return { matched: uniqueStrings(matched), excluded };
+}
+
+function formatAgreementExcerpt(text: string): string {
+  const parts: string[] = [];
+  const rawLines = text.split(/\r?\n/);
+  let i = 0;
+  while (i < rawLines.length) {
+    const line = rawLines[i]!.trim();
+    if (!line || line === '---' || /^\\?-\s*(?:다\s*음|아\s*래|전\s*문)\s*-$/.test(line)) {
+      i += 1;
+      continue;
+    }
+    if (line.startsWith('|') && i + 1 < rawLines.length && isMarkdownSeparatorRow(rawLines[i + 1]!)) {
+      const headers = parseMarkdownTableCells(line).map((h) => h.replace(/\*\*/g, '').trim());
+      i += 2;
+      let rowCount = 0;
+      while (i < rawLines.length && rawLines[i]!.trim().startsWith('|')) {
+        if (rowCount < 4) {
+          const cells = parseMarkdownTableCells(rawLines[i]!).map((c) => stripHtmlBr(c).replace(/\n+/g, ' '));
+          const key = cells[0] ?? '';
+          const val = cells.slice(1).filter(Boolean).join(' / ');
+          if (key && val) parts.push(`${key}: ${val}`);
+          else if (key) parts.push(key);
+        }
+        rowCount += 1;
+        i += 1;
+      }
+      if (rowCount === 0 && headers.length > 0) parts.push(headers.join(' / '));
+      continue;
+    }
+    const clean = line
+      .replace(/^#{1,4}\s+/, '')
+      .replace(/^>\s*/, '')
+      .replace(/\*\*/g, '')
+      .replace(/`/g, '')
+      .replace(/\\([*\[\]()])/g, '$1')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (clean && !clean.startsWith('※ 단시간') && !clean.startsWith('* 단시간')) {
+      parts.push(clean);
+    }
+    i += 1;
+  }
+  const joined = parts.join(' · ');
+  return joined.length <= 280 ? joined : `${joined.slice(0, 277)}...`;
+}
+
+function resolveAgreementCategories(clauseHeading: string | null, clauseText: string): string[] {
+  const bodyNoHeading = clauseHeading
+    ? clauseText.replace(ARTICLE_HEAD_RE, '').trim()
+    : clauseText.trim();
+  const normalizedLead = bodyNoHeading.replace(/^\d+\.\s*/, '').trim();
+  if (/^유급병가를\s*사용할\s*경우/.test(normalizedLead)) {
+    return ['병가'];
+  }
+
+  if (clauseHeading) {
+    const titleMatched = TERM_CATEGORIES.filter((c) => c.patterns.some((re) => re.test(clauseHeading))).map(
+      (c) => c.key,
+    );
+    if (titleMatched.length > 0) {
+      if (
+        !titleMatched.includes('직무수당') &&
+        /직무급(?:으로|을)?\s*(?:전환|도입|확대|인상|신설)/.test(clauseText)
+      ) {
+        titleMatched.push('직무수당');
+      }
+      return uniqueStrings(titleMatched);
+    }
+  }
+
+  const bodyMatched = TERM_CATEGORIES.filter((c) => c.patterns.some((re) => re.test(clauseText))).map(
+    (c) => c.key,
+  );
+  if (bodyMatched.includes('임금피크제') && bodyMatched.includes('기본연봉')) {
+    return bodyMatched.filter((k) => k !== '기본연봉');
+  }
+  return uniqueStrings(bodyMatched);
+}
+
+interface AgreementClause {
+  sectionName: string | null;
+  articleNo: string | null;
+  heading: string | null;
+  clauseRef: string | null;
+  text: string;
+  skipAgreedCheck?: boolean;
+  explicitResultText?: string;
+}
+
+function splitAgreementSections(lines: string[]): Array<{ name: string | null; lines: string[] }> {
+  const sections: Array<{ name: string | null; lines: string[] }> = [];
+  let curName: string | null = null;
+  let curLines: string[] = [];
+
+  const push = (): void => {
+    if (curLines.some((l) => l.trim().length > 0)) {
+      sections.push({ name: curName, lines: curLines });
+    }
+    curLines = [];
+  };
+
+  for (const line of lines) {
+    const hm = line.match(/^#{2,3}\s+(.+)$/);
+    if (hm) {
+      const title = hm[1]!.replace(/\*\*/g, '').replace(/\\-/g, '-').trim();
+      if (BOILERPLATE_SECTION_RE.test(title)) {
+        curLines.push(line);
+        continue;
+      }
+      push();
+      curName = title;
+      continue;
+    }
+    curLines.push(line);
+  }
+  push();
+  return sections;
+}
+
+function parseNegotiationResultTable(
+  sectionName: string | null,
+  tableLines: string[],
+): AgreementClause[] {
+  if (tableLines.length < 3) return [];
+  const clauses: AgreementClause[] = [];
+  const rows = tableLines.slice(2);
+  for (const rowLine of rows) {
+    const cells = parseMarkdownTableCells(rowLine);
+    if (cells.length < 2) continue;
+    const leftText = stripHtmlBr(cells[0] ?? '');
+    const rightText = stripHtmlBr(cells[1] ?? '');
+    if (!leftText) continue;
+
+    // Skip non-agreed / pending / rejected rows
+    if (NON_AGREED_RESULT_RE.test(rightText) && !rightText.includes('합의')) {
+      continue;
+    }
+    if (!rightText.includes('합의') && !rightText.includes('지급') && !rightText.includes('인상') && !rightText.includes('확대')) {
+      continue;
+    }
+
+    // Split multi-bullet rows into individual clauses aligned with top-level right bullets
+    const leftBullets = leftText
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^-\s+/.test(l))
+      .map((l) => l.replace(/^-\s+/, '').trim());
+    const rightBullets = rightText
+      .split('\n')
+      .filter((l) => /^-\s+/.test(l))
+      .map((l) => l.replace(/^-\s+/, '').trim());
+
+    if (leftBullets.length >= 2) {
+      const bulletCats = leftBullets.map((b) => resolveAgreementCategories(null, b));
+      const distinctCats = uniqueStrings(bulletCats.flat());
+      if (distinctCats.length >= 2) {
+        leftBullets.forEach((lb, idx) => {
+          const matchedRight = rightBullets[idx] ?? rightText;
+          clauses.push({
+            sectionName,
+            articleNo: null,
+            heading: null,
+            clauseRef: sectionName ?? '협의결과',
+            text: `${lb}\n${matchedRight}`,
+            skipAgreedCheck: true,
+            explicitResultText: matchedRight,
+          });
+        });
+        continue;
+      }
+    }
+
+    clauses.push({
+      sectionName,
+      articleNo: null,
+      heading: null,
+      clauseRef: sectionName ?? '협의결과',
+      text: `${leftText}\n${rightText}`,
+      skipAgreedCheck: true,
+      explicitResultText: rightText,
+    });
+  }
+  return clauses;
+}
+
+function splitSectionIntoClauses(section: { name: string | null; lines: string[] }): AgreementClause[] {
+  const result: AgreementClause[] = [];
+
+  // 1. Check for 2-column negotiation result tables (| 안 건 | 협의 결과 | or | 협 의(안) | 협의 결과 |)
+  const nonTableLines: string[] = [];
+  for (let i = 0; i < section.lines.length; i += 1) {
+    const line = section.lines[i]!;
+    if (
+      line.trim().startsWith('|') &&
+      i + 1 < section.lines.length &&
+      isMarkdownSeparatorRow(section.lines[i + 1]!)
+    ) {
+      const headers = parseMarkdownTableCells(line).map((h) => h.replace(/\s+/g, ''));
+      const isNegotiationTable =
+        headers.length === 2 &&
+        (headers[0]!.includes('안건') || headers[0]!.includes('협의(안)')) &&
+        headers[1]!.includes('협의결과');
+      if (isNegotiationTable) {
+        const tableLines: string[] = [line, section.lines[i + 1]!];
+        let j = i + 2;
+        while (j < section.lines.length && section.lines[j]!.trim().startsWith('|')) {
+          tableLines.push(section.lines[j]!);
+          j += 1;
+        }
+        result.push(...parseNegotiationResultTable(section.name, tableLines));
+        i = j - 1;
+        continue;
+      }
+    }
+    nonTableLines.push(line);
+  }
+
+  const hasContent = nonTableLines.some((l) => l.trim().length > 0 && l.trim() !== '---');
+  if (!hasContent) return result;
+
+  // 2. If section has 제N조 articles, split ONLY on 제M조 boundaries so numbered sub-items stay attached!
+  const articleIndices: number[] = [];
+  for (let i = 0; i < nonTableLines.length; i += 1) {
+    const t = nonTableLines[i]!.trim();
+    if (t.startsWith('-') || t.startsWith('|')) continue;
+    if (ARTICLE_HEAD_RE.test(t)) articleIndices.push(i);
+  }
+  if (articleIndices.length > 0) {
+    for (let k = 0; k < articleIndices.length; k += 1) {
+      const start = articleIndices[k]!;
+      const end = k + 1 < articleIndices.length ? articleIndices[k + 1]! : nonTableLines.length;
+      const chunkLines = nonTableLines.slice(start, end);
+      const firstMatch = chunkLines[0]!.trim().match(ARTICLE_HEAD_RE);
+      const articleNo = firstMatch?.[1] ?? null;
+      const heading = (firstMatch?.[2] || firstMatch?.[3] || firstMatch?.[4] || '').trim() || null;
+      const clauseRef = articleNo ? (heading ? `${articleNo}(${heading})` : articleNo) : section.name;
+      result.push({
+        sectionName: section.name,
+        articleNo,
+        heading,
+        clauseRef,
+        text: chunkLines.join('\n').trim(),
+      });
+    }
+    return result;
+  }
+
+  // 3. Else if Roman-numeral headings exist (Ⅰ. ~ Ⅹ.), split on those
+  const romanIndices: number[] = [];
+  for (let i = 0; i < nonTableLines.length; i += 1) {
+    if (ROMAN_HEAD_RE.test(nonTableLines[i]!.trim())) romanIndices.push(i);
+  }
+  if (romanIndices.length > 0) {
+    for (let k = 0; k < romanIndices.length; k += 1) {
+      const start = romanIndices[k]!;
+      const end = k + 1 < romanIndices.length ? romanIndices[k + 1]! : nonTableLines.length;
+      const chunkLines = nonTableLines.slice(start, end);
+      const heading = chunkLines[0]!.trim().match(ROMAN_HEAD_RE)?.[1]?.trim() ?? null;
+      result.push({
+        sectionName: section.name,
+        articleNo: null,
+        heading,
+        clauseRef: heading ?? section.name,
+        text: chunkLines.join('\n').trim(),
+      });
+    }
+    return result;
+  }
+
+  // 4. Else split on top-level unindented numbered items ("1. ...")
+  const numIndices: number[] = [];
+  for (let i = 0; i < nonTableLines.length; i += 1) {
+    if (/^\d+\.\s+/.test(nonTableLines[i]!)) numIndices.push(i);
+  }
+  if (numIndices.length > 0) {
+    for (let k = 0; k < numIndices.length; k += 1) {
+      const start = numIndices[k]!;
+      const end = k + 1 < numIndices.length ? numIndices[k + 1]! : nonTableLines.length;
+      const chunkLines = nonTableLines.slice(start, end);
+      const num = chunkLines[0]!.match(/^(\d+)\./)?.[1] ?? '';
+      result.push({
+        sectionName: section.name,
+        articleNo: null,
+        heading: null,
+        clauseRef: section.name ? `${section.name} ${num}항` : `${num}항`,
+        text: chunkLines.join('\n').trim(),
+      });
+    }
+    return result;
+  }
+
+  // 5. Fallback: whole section as one clause
+  result.push({
+    sectionName: section.name,
+    articleNo: null,
+    heading: section.name,
+    clauseRef: section.name,
+    text: nonTableLines.join('\n').trim(),
+  });
+  return result;
+}
+
+export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): ExtractedTreatmentTerm[] {
+  const fm = doc.frontmatter;
+  if (fm.docRole !== 'wage_agreement' && fm.docRole !== 'side_agreement') return [];
+
+  // Skip reference attachment documents (e.g., [붙임] 직무중심의 합리적 보수체계 개편)
+  if (/^\[붙임/.test(fm.title.trim()) || fm.id.includes('_붙임_')) return [];
+
+  const docSlug = fm.id.split(':').pop() ?? fm.id;
+  const docKey = stableSlug(docSlug).slice(0, 36);
+
+  // Determine target year: id "(20XX년)" -> title "'XX년" -> title "20XX년" -> issuedOn year
+  const shortTitleYear = fm.title.match(/'(\d{2})년도?/)?.[1];
+  const year =
+    docSlug.match(/\(?(20\d{2})년\)?/)?.[1] ??
+    (shortTitleYear ? `20${shortTitleYear}` : null) ??
+    fm.title.match(/(20\d{2})년/)?.[1] ??
+    fm.issuedOn?.slice(0, 4) ??
+    '연도미상';
+
+  // Preprocess body: drop top metadata bullets & # title, stop before signature/appendix salary table
+  const rawLines = doc.body.split(/\r?\n/);
+  const bodyLines: string[] = [];
+  let inHeaderMeta = true;
+  for (const rawLine of rawLines) {
+    const trimmed = rawLine.trim();
+    if (
+      /^##\s*서명\b/.test(trimmed) ||
+      /^##\s*(?:\[?붙임\d*\]?\s*직원\s*봉급표|참고:.*봉급표)/.test(trimmed) ||
+      /^\*{0,2}20\d{2}\.\s*\d{1,2}\.\s*\d{1,2}\.?\*{0,2}$/.test(trimmed) ||
+      /^\|[^|]*(?:이사장|위원장|사용자\s*측|노동조합\s*측)/.test(trimmed)
+    ) {
+      break;
+    }
+    if (inHeaderMeta) {
+      if (!trimmed || trimmed.startsWith('# ') || META_BULLET_RE.test(trimmed) || trimmed === '---') {
+        continue;
+      }
+      inHeaderMeta = false;
+    }
+    bodyLines.push(rawLine);
+  }
+
+  // Extract preamble text before first body anchor
+  const preambleLines: string[] = [];
+  for (const line of bodyLines) {
+    const t = line.trim();
+    if (
+      /^\\?-\s*(?:다\s*음|아\s*래)\s*-$/.test(t) ||
+      /^##\s*협의\s*결과/.test(t) ||
+      ARTICLE_HEAD_RE.test(t) ||
+      /^\d+\.\s+/.test(line)
+    ) {
+      break;
+    }
+    preambleLines.push(line);
+  }
+
+  // Document default employment groups: title/id > preamble > 전체
+  const fromTitleOrSlug = detectDocDefaultGroups(`${fm.title} ${docSlug}`);
+  const fromPreamble = fromTitleOrSlug.length === 0 ? detectDocDefaultGroups(preambleLines.join('\n')) : [];
+  const docDefaultGroups =
+    fromTitleOrSlug.length > 0
+      ? fromTitleOrSlug
+      : fromPreamble.length > 0
+        ? fromPreamble
+        : ['전체'];
+
+  // Split into sections and clauses
+  const sections = splitAgreementSections(bodyLines);
+  const clauses: AgreementClause[] = [];
+  for (const sec of sections) {
+    clauses.push(...splitSectionIntoClauses(sec));
+  }
+
+  // First pass: detect 적용범위 / 적용대상 & meta clauses
+  const articleExtraGroups = new Map<string, Set<string>>();
+  const sectionScopeGroups = new Map<string, string[]>();
+  let docScopeGroups: string[] | null = null;
+  let hasArticleScopedRule = false;
+  let scopeClauseRef: string | null = null;
+  const metaClauseIndices = new Set<number>();
+
+  clauses.forEach((cl, idx) => {
+    const cleanHeading = (cl.heading ?? '').replace(/\s+/g, '');
+    const textWithoutLeadNum = cl.text.replace(ARTICLE_HEAD_RE, '').replace(/^\d+\.\s*/, '').trim();
+    const isMetaTitle = Boolean(cl.heading && META_CLAUSE_TITLE_RE.test(cl.heading.trim()));
+    const isScopeTitle = Boolean(cl.heading && SCOPE_CLAUSE_TITLE_RE.test(cl.heading.trim()));
+    const isMetaLead = /^(?:본\s*합의서|본\s*협정서|위\s*합의|본\s*합의|이\s*합의서).*(?:적용한다|시행한다|소급)/.test(
+      textWithoutLeadNum,
+    );
+
+    if (isMetaTitle || isMetaLead) {
+      metaClauseIndices.add(idx);
+    }
+    if (!isScopeTitle && !(isMetaLead && /적용한다/.test(textWithoutLeadNum))) return;
+
+    const { matched } = matchClauseGroups(textWithoutLeadNum);
+    const primaryMatched = matched.filter((g) => g !== '단시간');
+    if (primaryMatched.length === 0 && !cleanHeading.includes('적용범위') && !cleanHeading.includes('적용대상')) {
+      return;
+    }
+    const scopeTargets = matched.length > 0 ? matched : docDefaultGroups;
+    const citedArticles = [...textWithoutLeadNum.matchAll(/제(\d+)조(?:의(\d+))?/g)].map((m) =>
+      m[2] ? `제${m[1]}조의${m[2]}` : `제${m[1]}조`,
+    );
+
+    if (citedArticles.length > 0) {
+      hasArticleScopedRule = true;
+      scopeClauseRef = cl.articleNo ?? cl.clauseRef ?? '적용범위';
+      for (const art of citedArticles) {
+        const set = articleExtraGroups.get(art) ?? new Set<string>();
+        for (const g of scopeTargets) set.add(g);
+        articleExtraGroups.set(art, set);
+      }
+    } else if (cl.sectionName && !BOILERPLATE_SECTION_RE.test(cl.sectionName)) {
+      sectionScopeGroups.set(cl.sectionName, scopeTargets);
+    } else {
+      docScopeGroups = scopeTargets;
+    }
+  });
+
+  // Second pass: emit clause-scoped treatment terms merged per (empGroup, termCategory) within doc
+  const tier: 'wage_agreement' | 'side_agreement' =
+    fm.docRole === 'wage_agreement' ? 'wage_agreement' : 'side_agreement';
+  interface MergedTerm {
+    year: string;
+    employmentGroup: string;
+    termCategory: string;
+    excerpts: string[];
+    figures: Set<string>;
+    clauseRefs: string[];
+    scopeNotes: string[];
+  }
+  const merged = new Map<string, MergedTerm>();
+
+  clauses.forEach((cl, idx) => {
+    if (metaClauseIndices.has(idx)) return;
+    if (!cl.text.trim()) return;
+
+    const categories = resolveAgreementCategories(cl.heading, cl.text);
+    if (categories.length === 0) return;
+
+    // Resolve recipient groups for this clause
+    const baseGroups =
+      (cl.sectionName ? sectionScopeGroups.get(cl.sectionName) : undefined) ??
+      docScopeGroups ??
+      docDefaultGroups;
+
+    const { matched: clauseMatched, excluded } = matchClauseGroups(cl.text);
+    const hasPrimaryInClause = clauseMatched.some((g) => {
+      const rule = CLAUSE_GROUP_RULES.find((r) => r.key === g);
+      return Boolean(rule?.isPrimary);
+    });
+
+    let groups: string[];
+    if (clauseMatched.length === 0) {
+      groups = [...baseGroups];
+    } else if (!hasPrimaryInClause) {
+      // Only 단시간 (e.g. 비례 / 주40시간 미만 단서) -> union with base
+      groups = uniqueStrings([...baseGroups, ...clauseMatched]);
+    } else {
+      // Explicit primary group(s) named in clause scope the clause to those groups
+      groups = uniqueStrings(clauseMatched);
+    }
+
+    const extraSet = cl.articleNo ? articleExtraGroups.get(cl.articleNo) : undefined;
+    const expandedByRule = Boolean(extraSet && extraSet.size > 0);
+    if (extraSet) {
+      groups = uniqueStrings([...groups, ...extraSet]);
+    }
+
+    groups = groups.filter((g) => !excluded.has(g));
+    if (groups.length > 1) {
+      groups = groups.filter((g) => g !== '전체');
+    }
+    if (groups.length === 0) return;
+
+    const excerpt = formatAgreementExcerpt(cl.text) || fm.title;
+    const figs = extractKeyFigures(cl.text);
+    const isProRataClause = /비례/.test(cl.text);
+
+    for (const empGroup of groups) {
+      let scopeNote: string | null = null;
+      if (hasArticleScopedRule && cl.articleNo && scopeClauseRef) {
+        if (expandedByRule && extraSet?.has(empGroup) && !docDefaultGroups.includes(empGroup)) {
+          scopeNote = `${scopeClauseRef}(적용범위) 확대 적용`;
+        } else if (!expandedByRule) {
+          scopeNote = `${docDefaultGroups.join('·')} 단독 적용 (${scopeClauseRef} 확대적용 제외)`;
+        }
+      }
+      if (!scopeNote && empGroup === '단시간' && isProRataClause) {
+        scopeNote = '소정근로시간 비례 적용';
+      }
+
+      for (const catKey of categories) {
+        const key = `${empGroup}::${catKey}`;
+        const existing = merged.get(key);
+        if (!existing) {
+          merged.set(key, {
+            year,
+            employmentGroup: empGroup,
+            termCategory: catKey,
+            excerpts: [excerpt],
+            figures: new Set(figs),
+            clauseRefs: cl.clauseRef ? [cl.clauseRef] : [],
+            scopeNotes: scopeNote ? [scopeNote] : [],
+          });
+        } else {
+          if (!existing.excerpts.includes(excerpt)) existing.excerpts.push(excerpt);
+          for (const f of figs) {
+            if (existing.figures.size < 8) existing.figures.add(f);
+          }
+          if (cl.clauseRef && !existing.clauseRefs.includes(cl.clauseRef)) {
+            existing.clauseRefs.push(cl.clauseRef);
+          }
+          if (scopeNote && !existing.scopeNotes.includes(scopeNote)) {
+            existing.scopeNotes.push(scopeNote);
+          }
+        }
+      }
+    }
+  });
+
+  return [...merged.values()].map((entry) => {
+    const joinedExcerpt = entry.excerpts.join(' / ');
+    return {
+      termId: `norm:term:${entry.year}:${entry.employmentGroup}:${entry.termCategory}:${docKey}`,
+      year: entry.year,
+      employmentGroup: entry.employmentGroup,
+      termCategory: entry.termCategory,
+      excerpt: joinedExcerpt.length <= 320 ? joinedExcerpt : `${joinedExcerpt.slice(0, 317)}...`,
+      figures: [...entry.figures],
+      clauseRef: entry.clauseRefs.length > 0 ? entry.clauseRefs.join(', ') : null,
+      scopeNote: entry.scopeNotes.length > 0 ? entry.scopeNotes.join(' · ') : null,
+      docId: fm.id,
+      issuedOn: fm.issuedOn,
+      tier,
+    };
+  });
+}
 
 function stableSlug(value: string): string {
   return String(value ?? '')
@@ -1357,53 +1985,38 @@ export function extractGraphFromVaultDocs(params: {
     }
 
     if (fm.docRole === 'wage_agreement' || fm.docRole === 'side_agreement') {
-      const year = fm.title.match(/(202\d)년/)?.[1]
-        ?? fm.issuedOn?.slice(0, 4)
-        ?? '연도미상';
-      const probe = `${fm.title}\n${doc.body.slice(0, 8000)}`;
-      const matchedGroups = EMPLOYMENT_GROUPS.filter((g) =>
-        g.patterns.some((re) => re.test(probe)),
-      ).map((g) => g.key);
-      const groups = matchedGroups.length > 0 ? matchedGroups : ['전체'];
-
-      for (const cat of TERM_CATEGORIES) {
-        if (!cat.patterns.some((re) => re.test(probe))) continue;
-        // Extract a tight excerpt sentence around match
-        const lines = doc.body.split(/\r?\n/);
-        const snippetLine =
-          lines.find((l) => cat.patterns.some((re) => re.test(l)) && !l.startsWith('#'))?.trim()
-          ?? fm.title;
-        for (const empGroup of groups) {
-          const termId = `norm:term:${year}:${empGroup}:${cat.key}`;
-          upsertNode({
-            nodeId: termId,
-            kind: 'norm',
-            label: `${year} ${empGroup} · ${cat.key}`,
-            caseId: null,
-            summary: snippetLine.slice(0, 220),
-            props: {
-              tier: fm.docRole === 'wage_agreement' ? 'wage_agreement' : 'side_agreement',
-              lawName: fm.title,
-              isTreatmentTerm: true,
-              year,
-              employmentGroup: empGroup,
-              termCategory: cat.key,
-              excerpt: snippetLine.slice(0, 300),
-              figures: extractKeyFigures(snippetLine),
-              docId: fm.id,
-              issuedOn: fm.issuedOn,
-            },
-            origin: 'structured_table',
-            updatedAt: nowIso,
-          });
-          addEdge({
-            srcId: fm.id,
-            predicate: 'ESTABLISHES_TERM',
-            dstId: termId,
-            origin: 'structured_table',
-            evidenceQuote: snippetLine,
-          });
-        }
+      const terms = extractTreatmentTermsFromAgreement(doc);
+      for (const t of terms) {
+        upsertNode({
+          nodeId: t.termId,
+          kind: 'norm',
+          label: `${t.year} ${t.employmentGroup} · ${t.termCategory}`,
+          caseId: null,
+          summary: t.excerpt.slice(0, 220),
+          props: {
+            tier: t.tier,
+            lawName: fm.title,
+            isTreatmentTerm: true,
+            year: t.year,
+            employmentGroup: t.employmentGroup,
+            termCategory: t.termCategory,
+            excerpt: t.excerpt,
+            figures: t.figures,
+            clauseRef: t.clauseRef,
+            scopeNote: t.scopeNote,
+            docId: t.docId,
+            issuedOn: t.issuedOn,
+          },
+          origin: 'structured_table',
+          updatedAt: nowIso,
+        });
+        addEdge({
+          srcId: fm.id,
+          predicate: 'ESTABLISHES_TERM',
+          dstId: t.termId,
+          origin: 'structured_table',
+          evidenceQuote: t.excerpt,
+        });
       }
     }
 
