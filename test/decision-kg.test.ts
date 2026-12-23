@@ -2706,6 +2706,13 @@ test('Slice 5: 3모듈 UI vm.Script 구문 검증·4탭·라벨 JSON·하드코�
     assert.ok(html.includes('data-theme'));
     assert.ok(!execScripts[1]![1]!.includes('case:원청교섭'), `${label} client script must not hardcode case:원청교섭`);
 
+    // 4b. Mobile overflow regression guards
+    assert.ok(html.includes('caseShortLabel'));
+    assert.ok(html.includes('case-active-head'));
+    assert.ok(html.includes('formatSyncTimeShort'));
+    assert.ok(html.includes('minmax(min(100%, 300px), 1fr)'));
+    assert.ok(html.includes('.pill-row .btn, .item-actions .btn'));
+
     // 5. Gzip payload < 50KB
     const gzipBytes = zlib.gzipSync(Buffer.from(html, 'utf8')).byteLength;
     assert.ok(gzipBytes < 50 * 1024, `${label} gzip payload ${gzipBytes} bytes must be < 51200 bytes`);

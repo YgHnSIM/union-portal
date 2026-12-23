@@ -58,6 +58,17 @@ function formatSyncTime(iso) {
   var pad = function (n) { return n < 10 ? '0' + n : String(n); };
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
 }
+function formatSyncTimeShort(iso) {
+  if (!iso) return '이력 없음';
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return String(iso).slice(5, 16).replace('T', ' ');
+  var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+  return pad(d.getMonth() + 1) + '.' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+function caseShortLabel(node) {
+  if (!node) return '';
+  return String(node.nodeId || '').replace(/^case:/, '').trim() || String(node.label || '');
+}
 function formatInlineMd(escaped) {
   return escaped
     .replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>')
@@ -141,7 +152,8 @@ function updateHeaderAndFilters() {
   var syncEl = $('syncInfo');
   if (syncEl) {
     if (IS_CLOUD) {
-      syncEl.textContent = '최종 동기화: ' + formatSyncTime(ov.syncStats && ov.syncStats.syncedAt);
+      var syncedAt = ov.syncStats && ov.syncStats.syncedAt;
+      syncEl.innerHTML = '<span class="hide-sm">최종 동기화: ' + esc(formatSyncTime(syncedAt)) + '</span><span class="show-sm">동기화 ' + esc(formatSyncTimeShort(syncedAt)) + '</span>';
     } else {
       var tc = ov.tierCounts || { coreCount: 0, supportingCount: 0, archiveCount: 0 };
       syncEl.textContent = '문서 ' + ((ov.syncStats && ov.syncStats.docsCount) || 0) + ' · 핵심 ' + tc.coreCount;
@@ -327,11 +339,15 @@ function renderCaseTab() {
   var ws = state.caseData;
   var bv = ws.briefingView || { summary3Lines: {}, pastMilestones: [], nowSectionBlocks: [], nextItems: [], undatedDocs: [], archiveCounts: {} };
   var ac = ws.archiveCounts || bv.archiveCounts || { exhibits: 0, supersededTerms: 0, keywordMentions: 0, references: 0 };
-  var html = '<section class="sheet"><div class="pill-row">';
+  var html = '<section class="sheet"><div class="pill-row case-picker">';
   ((ov && ov.cases) || []).forEach(function (c) {
-    html += '<button type="button" class="btn sm ' + (c.node.nodeId === state.selectedCase ? 'active' : 'subtle') + '" data-pick-case="' + esc(c.node.nodeId) + '">' + esc(c.node.label) + '</button>';
+    html += '<button type="button" class="btn sm ' + (c.node.nodeId === state.selectedCase ? 'active' : 'subtle') + '" data-pick-case="' + esc(c.node.nodeId) + '" title="' + esc(c.node.label) + '">' + esc(caseShortLabel(c.node)) + '</button>';
   });
-  html += '</div><div style="margin-top:10px;" class="summary-3lines">'
+  var activeLabel = (ws.caseNode && ws.caseNode.label) || state.selectedCase;
+  var activeStatus = ws.caseNode && ws.caseNode.props && ws.caseNode.props.status;
+  html += '</div><div class="case-active-head"><h2>' + esc(activeLabel) + '</h2>'
+    + (activeStatus ? '<span class="badge cobalt">' + esc(lbl('caseStatus', activeStatus)) + '</span>' : '')
+    + '</div><div class="summary-3lines">'
     + '<div><strong>최근 진행</strong><span>' + esc(bv.summary3Lines.latestMilestone || '-') + '</span></div>'
     + '<div><strong>현재 기준</strong><span>' + esc(bv.summary3Lines.currentStatusOrGap || '-') + '</span></div>'
     + '<div><strong>다음 할 일</strong><span>' + esc(bv.summary3Lines.nextDeadlineOrUnanswered || '-') + '</span></div>'

@@ -96,7 +96,9 @@ export function renderDecisionStyles(): string {
     display: flex; align-items: center; gap: 7px; margin-top: 2px;
     font-size: 0.76rem; color: var(--muted); flex-wrap: nowrap;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    min-width: 0; max-width: 100%;
   }
+  #syncInfo { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .scope-pill, .badge {
     display: inline-flex; align-items: center; padding: 1px 7px;
     border-radius: var(--r-sharp); font-weight: 700; font-size: 0.72rem;
@@ -113,8 +115,11 @@ export function renderDecisionStyles(): string {
     display: inline-flex; align-items: center; justify-content: center; gap: 4px;
     border: 1px solid var(--rule-ui); background: var(--sheet); color: var(--ink);
     padding: 6px 11px; min-height: 36px; border-radius: var(--r-ctrl);
-    font-size: 0.84rem; font-weight: 600; white-space: nowrap;
+    font-size: 0.84rem; font-weight: 600; white-space: nowrap; max-width: 100%;
     transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .pill-row .btn, .item-actions .btn {
+    white-space: normal; text-align: left; line-height: 1.3; overflow-wrap: anywhere;
   }
   .btn:hover:not(:disabled) { background: var(--well); border-color: var(--rule-strong); }
   .btn:disabled { opacity: 0.55; cursor: not-allowed; }
@@ -164,6 +169,7 @@ export function renderDecisionStyles(): string {
   .ctrl {
     padding: 7px 10px; min-height: 38px; border: 1px solid var(--rule);
     border-radius: var(--r-ctrl); background: var(--canvas); font-size: 0.9rem;
+    max-width: 100%; min-width: 0;
   }
   .search-shell input[type="search"] { flex: 1 1 220px; min-width: 0; }
   .search-shell select { max-width: 210px; }
@@ -172,6 +178,7 @@ export function renderDecisionStyles(): string {
   section.sheet {
     background: var(--sheet); border: 1px solid var(--rule);
     border-top: 2px solid var(--rule-strong); padding: 14px 16px; margin-bottom: 14px;
+    max-width: 100%; min-width: 0;
   }
   .sheet-head {
     display: flex; align-items: center; justify-content: space-between;
@@ -189,10 +196,11 @@ export function renderDecisionStyles(): string {
   .kpi-value { font-size: 1.4rem; font-weight: 800; color: var(--ink); margin-top: 2px; }
   .kpi-sub { font-size: 0.74rem; color: var(--muted); margin-top: 2px; }
 
-  .case-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+  .case-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px; }
   .case-card {
     background: var(--canvas); border: 1px solid var(--rule); border-top: 3px solid var(--cobalt);
     padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;
+    min-width: 0; max-width: 100%;
   }
   .case-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
   .case-card h3 { font-size: 0.98rem; font-weight: 800; color: var(--ink); line-height: 1.3; }
@@ -201,8 +209,20 @@ export function renderDecisionStyles(): string {
     padding: 8px 10px; font-size: 0.83rem;
   }
   .summary-3lines div { display: flex; gap: 8px; align-items: baseline; }
+  .summary-3lines div > span { min-width: 0; flex: 1 1 auto; }
   .summary-3lines strong { color: var(--muted); min-width: 58px; flex-shrink: 0; font-size: 0.76rem; }
   .pill-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .case-picker { gap: 6px; }
+  .case-picker .btn { text-align: center; }
+  .case-active-head {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    gap: 8px; flex-wrap: wrap; margin: 10px 0 8px; padding-top: 10px;
+    border-top: 1px solid var(--rule);
+  }
+  .case-active-head h2 {
+    font-size: 1rem; font-weight: 800; color: var(--ink);
+    line-height: 1.35; min-width: 0; flex: 1 1 200px;
+  }
 
   .jump-bar {
     position: sticky; top: 64px; z-index: 10; background: var(--sheet);
@@ -215,10 +235,11 @@ export function renderDecisionStyles(): string {
     background: var(--cobalt-soft); padding: 4px 9px; border-radius: var(--r-ctrl);
   }
 
-  .timeline-list, .next-list, .search-list { display: grid; gap: 8px; }
+  .timeline-list, .next-list, .search-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .item-card {
     background: var(--canvas); border: 1px solid var(--rule);
     padding: 10px 12px; display: flex; flex-direction: column; gap: 5px;
+    min-width: 0; max-width: 100%;
   }
   .item-card.unanswered { border-left: 4px solid var(--crimson); }
   .item-card.conflict { border-left: 4px solid var(--ochre); background: var(--ochre-soft); }
@@ -226,7 +247,7 @@ export function renderDecisionStyles(): string {
   .item-title { font-weight: 700; color: var(--ink); font-size: 0.92rem; }
   .item-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
 
-  .now-grid { display: grid; gap: 12px; }
+  .now-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .conflict-pair {
     display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: stretch;
     background: var(--sheet); border: 1px solid var(--ochre); padding: 9px 10px;
@@ -337,13 +358,19 @@ export function renderDecisionStyles(): string {
     nav.tabs-top { display: none; }
     nav.tabs-bottom { display: grid; }
     .container { padding-bottom: 84px; }
+    .brand h1 { font-size: 0.94rem; }
+    .brand-sub { gap: 5px; font-size: 0.74rem; }
     .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .mode-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .graph-shell { grid-template-columns: 1fr; }
-    .conflict-pair { grid-template-columns: 1fr; }
+    .conflict-pair { grid-template-columns: minmax(0, 1fr); }
     .conflict-arrow { justify-content: center; }
     .search-shell input[type="search"], .search-shell select, .ctrl, .btn { font-size: 16px; min-height: 40px; }
+    .search-shell select { flex: 1 1 160px; max-width: 100%; }
+    #briefCase { flex: 1 1 100%; width: 100%; }
     .btn.sm { min-height: 36px; font-size: 0.82rem; }
+    nav.tabs-bottom button { min-height: 46px; padding: 4px 2px; gap: 2px; line-height: 1.1; }
+    nav.tabs-bottom button svg { width: 19px; height: 19px; flex-shrink: 0; }
     .jump-bar { top: 56px; }
     .table-wrap { border: none; overflow: visible; }
     table.ledger, table.ledger tbody, table.ledger tr, table.ledger td { display: block; width: 100%; }
