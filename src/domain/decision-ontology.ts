@@ -36,7 +36,45 @@ export type KgEdgeKind =
   | 'TRIGGERS_ACTION'
   | 'LINKED_PORTAL_DOC'
   | 'FUNDED_BY_TX'
-  | 'INVOLVES_ACTOR';
+  | 'INVOLVES_ACTOR'
+  | 'SUPERSEDES'
+  | 'CONFLICTS_WITH';
+
+export type VisibilityTier = 'core' | 'supporting' | 'archive';
+
+export type DateStatus = 'inferred' | 'confirmed' | 'confirmed_undated';
+
+export type DateCandidateSource =
+  | 'body_heading'
+  | 'body_table'
+  | 'filename'
+  | 'raw_mtime_ref_only';
+
+export interface DateCandidate {
+  date: string;
+  precision: 'exact_day' | 'month_only';
+  source: DateCandidateSource;
+  snippet: string;
+}
+
+export interface DerivationTrace {
+  ruleId: string;
+  origin: EpistemicOrigin;
+  matchedSignals: string[];
+  inputIds: string[];
+  edgeId?: string;
+  overrideState: 'auto' | 'manual' | 'suppressed' | 'ambiguous';
+}
+
+export interface SuppressedEdgeAuditEntry {
+  edgeId: string;
+  caseId: string;
+  srcId: string;
+  predicate: string;
+  dstId: string;
+  reason: string;
+  status: 'suppressed' | 'stale';
+}
 
 export type ArgumentPolarity =
   | 'supporting'
@@ -143,6 +181,8 @@ export interface WorkDocFrontmatter {
   receiver?: string | null;
   issuedOn: string | null;
   datePrecision: DatePrecision;
+  dateStatus?: DateStatus;
+  dateCandidates?: DateCandidate[];
   caseNumbers: string[];
   repliesTo: string[];
   citesNorms: string[];
@@ -165,6 +205,19 @@ export interface DecisionActionItem {
   relatedDocId?: string | null;
   ownerRole?: string;
   note: string;
+  updatedAt?: string;
+}
+
+export function buildActionNodeProps(action: DecisionActionItem): Record<string, unknown> {
+  return {
+    actionStatus: action.status,
+    clockKind: action.clockKind,
+    dueDate: action.dueDate,
+    baseDate: action.baseDate ?? null,
+    relatedDocId: action.relatedDocId ?? null,
+    ownerRole: action.ownerRole ?? '',
+    updatedAt: action.updatedAt ?? null,
+  };
 }
 
 export interface ManualEdgeOverride {
@@ -188,6 +241,10 @@ export interface CaseDossierFrontmatter {
   actions: DecisionActionItem[];
   suppressedEdgeIds: string[];
   manualLinks: ManualEdgeOverride[];
+  keywords?: string[];
+  bindingCaseNumbers?: string[];
+  distinguishCaseNumbers?: string[];
+  defaultAgendaYear?: string;
 }
 
 export interface VaultDocRecord {
@@ -274,7 +331,26 @@ export interface CaseSeedSpec {
   summary: string;
   openedOn: string | null;
   keywords: string[];
+  bindingCaseNumbers?: string[];
+  distinguishCaseNumbers?: string[];
+  defaultAgendaYear?: string;
   defaultActions: DecisionActionItem[];
+}
+
+export interface ResolvedCaseSpec {
+  id: string;
+  slug: string;
+  title: string;
+  status: CaseStatus;
+  forum: string;
+  caseNumbers: string[];
+  topicIds: string[];
+  summary: string;
+  openedOn: string | null;
+  keywords: string[];
+  bindingCaseNumbers: string[];
+  distinguishCaseNumbers: string[];
+  defaultAgendaYear: string;
 }
 
 export const DEFAULT_CASES: readonly CaseSeedSpec[] = [
@@ -290,6 +366,7 @@ export const DEFAULT_CASES: readonly CaseSeedSpec[] = [
       '우정사업본부를 상대로 노동안전 및 휴식·휴게 공간 마련 등 작업환경 의제의 원청 사용자성 인정과 직접교섭을 구하는 시정신청 사건입니다.',
     openedOn: '2026-10-16',
     keywords: ['원청', '우정사업본부', '우본', '사용자성', '공생협의체', '시설관리단', '시설지원단', '시정신청', '서울2026교섭152', '충남2026단위23', '수선유지비', '온실가스', '냉난방', '휴게공간'],
+    distinguishCaseNumbers: ['서울2026교섭152', '충남2026단위23'],
     defaultActions: [
       {
         actionId: 'act:원청교섭:결정서-분석',
@@ -316,6 +393,7 @@ export const DEFAULT_CASES: readonly CaseSeedSpec[] = [
       '단시간근로자 유급병가를 연 60일에서 30일로 축소한 2025 노사협정서에 대해 중앙노동위원회 재심 판정(조정조서)을 확보하고, 사측·교섭대표노조에 시정 이행을 촉구 중인 사안입니다.',
     openedOn: '2026-02-01',
     keywords: ['병가', '유급병가', '이중삭감', '중앙2026차별20', '단시간근로자', '60일', '30일', '조정조서', '차별시정'],
+    bindingCaseNumbers: ['중앙2026차별20'],
     defaultActions: [
       {
         actionId: 'act:병가차별:시정촉구-회신확인',
@@ -342,6 +420,7 @@ export const DEFAULT_CASES: readonly CaseSeedSpec[] = [
       '퇴직 시 명문 근거 없는 입사일 기준 역산·임금 상계에 대해 대법원 확정 판결(2026다202306)을 근거로 지급 최고·자료 교부 및 최근 3년 소멸시효 내 부당 공제분 반환을 추진 중인 사안입니다.',
     openedOn: '2026-06-25',
     keywords: ['연차수당', '미사용 연차', '회계연도', '입사일', '2026다202306', '2024나226635', '내용증명', '상계', '소멸시효'],
+    bindingCaseNumbers: ['2026다202306', '2024나226635'],
     defaultActions: [
       {
         actionId: 'act:연차수당:소멸시효-점검',
@@ -368,6 +447,7 @@ export const DEFAULT_CASES: readonly CaseSeedSpec[] = [
       '2027년도 임금교섭 요구안(기 판정·판결 이행, 가족수당·직무수당·명절보로금 차별 철폐, 냉난방·인력충원 등) 및 교섭대표노조에 대한 공정대표의무 정보제공·의견수렴 요구 사안입니다.',
     openedOn: '2026-10-19',
     keywords: ['임금교섭', '공정대표의무', '교섭대표노조', '교대노조', '가족수당', '직무수당', '명절보로금', '식대', '정액급식비', '2027년도'],
+    defaultAgendaYear: '2027',
     defaultActions: [
       {
         actionId: 'act:임금교섭:공정대표의무-3개월',
@@ -414,6 +494,86 @@ export const VALID_NODE_KINDS = new Set<KgNodeKind>([
   'case', 'document', 'agenda', 'council_item', 'claim', 'evidence',
   'norm', 'precedent', 'event', 'action', 'actor', 'finance_tx',
 ]);
+
+export const VALID_EDGE_KINDS = new Set<KgEdgeKind>([
+  'BELONGS_TO_CASE', 'ADDRESSES_CASE', 'REBUTS', 'SUPPORTED_BY', 'CONTRADICTED_BY',
+  'CITES_NORM', 'CITES_PRECEDENT', 'SUBMITTED_AS_EXHIBIT', 'DEFINED_IN_DOC',
+  'AMENDS_NORM', 'ESTABLISHES_TERM', 'REFERS_TO_PRINCIPAL', 'REPLIES_TO',
+  'DERIVES_AGENDA', 'TRIGGERS_ACTION', 'LINKED_PORTAL_DOC', 'FUNDED_BY_TX',
+  'INVOLVES_ACTOR', 'SUPERSEDES', 'CONFLICTS_WITH',
+]);
+
+export const VALID_VISIBILITY_TIERS = new Set<VisibilityTier>([
+  'core', 'supporting', 'archive',
+]);
+
+export const VALID_DATE_STATUSES = new Set<DateStatus>([
+  'inferred', 'confirmed', 'confirmed_undated',
+]);
+
+export function resolveCaseSpecWithFallback(dossier: CaseDossierFrontmatter): ResolvedCaseSpec {
+  const seed = DEFAULT_CASES.find((c) => c.id === dossier.id);
+  const slug = dossier.id.startsWith('case:') ? dossier.id.slice('case:'.length) : dossier.id;
+  return {
+    id: dossier.id,
+    slug: seed?.slug ?? slug,
+    title: dossier.title,
+    status: dossier.status,
+    forum: dossier.forum,
+    caseNumbers: [...dossier.caseNumbers],
+    topicIds: [...dossier.topicIds],
+    summary: dossier.summary,
+    openedOn: dossier.openedOn,
+    keywords: dossier.keywords !== undefined ? [...dossier.keywords] : [...(seed?.keywords ?? [])],
+    bindingCaseNumbers:
+      dossier.bindingCaseNumbers !== undefined
+        ? [...dossier.bindingCaseNumbers]
+        : [...(seed?.bindingCaseNumbers ?? [])],
+    distinguishCaseNumbers:
+      dossier.distinguishCaseNumbers !== undefined
+        ? [...dossier.distinguishCaseNumbers]
+        : [...(seed?.distinguishCaseNumbers ?? [])],
+    defaultAgendaYear:
+      dossier.defaultAgendaYear !== undefined
+        ? dossier.defaultAgendaYear
+        : (seed?.defaultAgendaYear ?? '2027'),
+  };
+}
+
+export function resolveAllCaseSpecs(
+  cases?: ReadonlyArray<CaseDossierRecord | CaseDossierFrontmatter>,
+): ResolvedCaseSpec[] {
+  if (!cases || cases.length === 0) {
+    return DEFAULT_CASES.map((seed) => ({
+      id: seed.id,
+      slug: seed.slug,
+      title: seed.title,
+      status: seed.status,
+      forum: seed.forum,
+      caseNumbers: [...seed.caseNumbers],
+      topicIds: [...seed.topicIds],
+      summary: seed.summary,
+      openedOn: seed.openedOn,
+      keywords: [...seed.keywords],
+      bindingCaseNumbers: [...(seed.bindingCaseNumbers ?? [])],
+      distinguishCaseNumbers: [...(seed.distinguishCaseNumbers ?? [])],
+      defaultAgendaYear: seed.defaultAgendaYear ?? '2027',
+    }));
+  }
+  return cases.map((item) =>
+    resolveCaseSpecWithFallback('frontmatter' in item ? item.frontmatter : item),
+  );
+}
+
+export function getVisibilityTier(
+  props: Record<string, unknown> | null | undefined,
+): VisibilityTier {
+  const raw = props?.visibilityTier;
+  if (raw === 'core' || raw === 'supporting' || raw === 'archive') {
+    return raw;
+  }
+  return 'core';
+}
 
 export const VALID_DOC_ROLES = new Set<DocRole>([
   'brief', 'opponent_brief', 'exhibit', 'official_sent', 'official_received',
@@ -604,8 +764,30 @@ export function validateWorkDocFrontmatter(meta: unknown): {
   if (m.issuedOn !== null && m.issuedOn !== undefined && !isIsoDate(m.issuedOn)) {
     errors.push(`issuedOn must be YYYY-MM-DD or null (got ${String(m.issuedOn)})`);
   }
-  if (!['exact_day', 'month_only', 'undated'].includes(String(m.datePrecision ?? ''))) {
+  const precision = String(m.datePrecision ?? '');
+  if (!['exact_day', 'month_only', 'undated'].includes(precision)) {
     errors.push('datePrecision must be exact_day, month_only, or undated');
+  }
+  if (m.dateStatus !== undefined && !VALID_DATE_STATUSES.has(m.dateStatus as DateStatus)) {
+    errors.push(`invalid dateStatus: ${String(m.dateStatus)}`);
+  }
+  if (m.dateStatus === 'confirmed_undated') {
+    if (m.issuedOn !== null || precision !== 'undated') {
+      errors.push('confirmed_undated requires issuedOn === null and datePrecision === "undated"');
+    }
+  }
+  if (precision === 'month_only') {
+    if (!isIsoDate(m.issuedOn) || !m.issuedOn.endsWith('-01')) {
+      errors.push('month_only requires issuedOn normalized to YYYY-MM-01');
+    }
+  } else if (precision === 'exact_day') {
+    if (!isIsoDate(m.issuedOn)) {
+      errors.push('exact_day requires a valid YYYY-MM-DD issuedOn');
+    }
+  } else if (precision === 'undated') {
+    if (m.issuedOn !== null && m.issuedOn !== undefined) {
+      errors.push('undated requires issuedOn === null');
+    }
   }
   if (!Array.isArray(m.caseIds)) errors.push('caseIds must be an array');
   if (!Array.isArray(m.topicIds)) errors.push('topicIds must be an array');
@@ -649,6 +831,13 @@ export function validateCaseDossierFrontmatter(meta: unknown): {
   }
   if (!Array.isArray(m.manualLinks)) {
     errors.push('manualLinks must be an array');
+  } else {
+    m.manualLinks.forEach((ml, idx) => {
+      const link = ml as Record<string, unknown>;
+      if (!link || !VALID_EDGE_KINDS.has(link.predicate as KgEdgeKind)) {
+        errors.push(`manualLinks[${idx}].predicate is invalid: ${String(link?.predicate)}`);
+      }
+    });
   }
   return { valid: errors.length === 0, errors };
 }

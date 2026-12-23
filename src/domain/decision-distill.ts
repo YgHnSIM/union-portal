@@ -7,7 +7,7 @@ import {
   IMAGE_EXTS,
   extractCaseNumbers,
   extractCbaAmendments,
-  extractDateFromTextOrName,
+  extractDateWithCandidates,
   extractNormCitations,
   inferCaseIdsFromText,
   inferTopicIdsFromText,
@@ -16,13 +16,17 @@ import {
 import {
   DEFAULT_CASES,
   canonicalPrecedentId,
+  resolveAllCaseSpecs,
   type CaseDossierFrontmatter,
   type CaseDossierRecord,
+  type DatePrecision,
+  type DateStatus,
   type DocRole,
   type ExtractMethod,
   type NormTier,
   type RawArtifactRef,
   type RawFileDescriptor,
+  type ResolvedCaseSpec,
   type VaultDocRecord,
   type WorkDocFrontmatter,
 } from './decision-ontology.js';
@@ -133,9 +137,110 @@ export type VaultDocMergeDecision =
   | { action: 'skip_curated' }
   | { action: 'write'; record: VaultDocRecord };
 
+export interface ConfirmedDateRecord {
+  docId: string;
+  relPath: string;
+  issuedOn: string | null;
+  datePrecision: DatePrecision;
+  dateStatus: 'confirmed' | 'confirmed_undated';
+}
+
+export interface Sha256DateIndex {
+  byDocId: Map<string, ConfirmedDateRecord>;
+  byPrimarySha256: Map<string, ConfirmedDateRecord[]>;
+}
+
+export type DateInheritanceResult =
+  | { kind: 'none' }
+  | {
+      kind: 'inherited';
+      record: ConfirmedDateRecord;
+      method: 'doc_id' | 'raw_sha256';
+      renamedFromRelPath: string | null;
+    }
+  | {
+      kind: 'ambiguous_sha256';
+      sha256: string;
+      candidateDocIds: string[];
+    };
+
+export function buildSha256DateIndex(
+  existingDocs: ReadonlyArray<VaultDocRecord>,
+): Sha256DateIndex {
+  const byDocId = new Map<string, ConfirmedDateRecord>();
+  const byPrimarySha256 = new Map<string, ConfirmedDateRecord[]>();
+
+  for (const doc of existingDocs) {
+    const fm = doc.frontmatter;
+    if (fm.dateStatus !== 'confirmed' && fm.dateStatus !== 'confirmed_undated') {
+      continue;
+    }
+    const rec: ConfirmedDateRecord = {
+      docId: fm.id,
+      relPath: doc.relPath,
+      issuedOn: fm.issuedOn,
+      datePrecision: fm.datePrecision,
+      dateStatus: fm.dateStatus,
+    };
+    byDocId.set(fm.id, rec);
+
+    for (const art of fm.rawArtifacts) {
+      if (art.role !== 'primary_text' && art.role !== 'original') continue;
+      if (!art.sha256) continue;
+      const list = byPrimarySha256.get(art.sha256) ?? [];
+      if (!list.some((item) => item.docId === rec.docId)) {
+        list.push(rec);
+        byPrimarySha256.set(art.sha256, list);
+      }
+    }
+  }
+
+  return { byDocId, byPrimarySha256 };
+}
+
+export function inheritConfirmedDate(
+  incoming: WorkDocFrontmatter,
+  index: Sha256DateIndex,
+): DateInheritanceResult {
+  const byId = index.byDocId.get(incoming.id);
+  if (byId) {
+    return {
+      kind: 'inherited',
+      record: byId,
+      method: 'doc_id',
+      renamedFromRelPath: null,
+    };
+  }
+
+  for (const art of incoming.rawArtifacts) {
+    if (art.role !== 'primary_text' && art.role !== 'original') continue;
+    if (!art.sha256) continue;
+    const matches = index.byPrimarySha256.get(art.sha256);
+    if (!matches || matches.length === 0) continue;
+    if (matches.length > 1) {
+      return {
+        kind: 'ambiguous_sha256',
+        sha256: art.sha256,
+        candidateDocIds: matches.map((m) => m.docId),
+      };
+    }
+    const matched = matches[0]!;
+    return {
+      kind: 'inherited',
+      record: matched,
+      method: 'raw_sha256',
+      renamedFromRelPath: matched.docId !== incoming.id ? matched.relPath : null,
+    };
+  }
+
+  return { kind: 'none' };
+}
+
 /**
- * Pure domain merge policy enforcing CQRS curation protection:
- * - Existing docs with reviewStatus === "curated" are preserved unless force is true.
+ * Pure domain merge policy enforcing single-SSOT date preservation and body protection:
+ * - Existing docs with reviewStatus === "curated" skip body overwrite unless force is true.
+ * - Existing confirmed date fields (dateStatus: 'confirmed' | 'confirmed_undated') are
+ *   preserved even when reviewStatus === 'auto' or force === true.
  * - Existing non-empty repliesTo is preserved on auto-update when incoming repliesTo is empty.
  */
 export function mergeVaultDocUpdate(
@@ -146,31 +251,51 @@ export function mergeVaultDocUpdate(
   if (!options?.force && existing?.frontmatter?.reviewStatus === 'curated') {
     return { action: 'skip_curated' };
   }
+  const existingFm = existing?.frontmatter;
+  const preserveDate =
+    existingFm?.dateStatus === 'confirmed' || existingFm?.dateStatus === 'confirmed_undated';
   const preserveRepliesTo =
     !options?.force &&
-    Array.isArray(existing?.frontmatter?.repliesTo) &&
-    existing.frontmatter.repliesTo.length > 0 &&
+    Array.isArray(existingFm?.repliesTo) &&
+    existingFm.repliesTo.length > 0 &&
     incoming.frontmatter.repliesTo.length === 0;
-  if (preserveRepliesTo && existing) {
-    return {
-      action: 'write',
-      record: {
-        ...incoming,
-        frontmatter: {
-          ...incoming.frontmatter,
-          repliesTo: [...existing.frontmatter.repliesTo],
-        },
-      },
-    };
+
+  if (!preserveDate && !preserveRepliesTo) {
+    return { action: 'write', record: incoming };
   }
-  return { action: 'write', record: incoming };
+
+  const nextFrontmatter: WorkDocFrontmatter = {
+    ...incoming.frontmatter,
+    ...(preserveDate && existingFm
+      ? {
+          issuedOn: existingFm.issuedOn,
+          datePrecision: existingFm.datePrecision,
+          dateStatus: existingFm.dateStatus as DateStatus,
+        }
+      : {}),
+    ...(preserveRepliesTo && existingFm
+      ? { repliesTo: [...existingFm.repliesTo] }
+      : {}),
+  };
+
+  return {
+    action: 'write',
+    record: {
+      ...incoming,
+      frontmatter: nextFrontmatter,
+    },
+  };
 }
 
-function resolveAxisAndSubdir(top: string): {
+function resolveAxisAndSubdir(
+  top: string,
+  caseSlugs?: ReadonlySet<string>,
+): {
   axis: '사안' | '규범' | '협의-공통';
   subdir: string;
 } {
-  if (CASE_FOLDER_NAMES.has(top)) {
+  const slugs = caseSlugs ?? CASE_FOLDER_NAMES;
+  if (slugs.has(top)) {
     return { axis: '사안', subdir: `docs/사안/${top}` };
   }
   if (top === '단체협약') return { axis: '규범', subdir: 'docs/규범/단체협약' };
@@ -209,7 +334,12 @@ function specialWoncheongPairKey(relPath: string): string | null {
  * Deterministic pairing planner converting raw Work descriptors into canonical
  * vault documents (1 logical document = 1 metadata MD file).
  */
-export function planDistillationGroups(rawFiles: RawFileDescriptor[]): DistillationGroup[] {
+export function planDistillationGroups(
+  rawFiles: RawFileDescriptor[],
+  cases?: ReadonlyArray<CaseDossierRecord | CaseDossierFrontmatter>,
+): DistillationGroup[] {
+  const caseSpecs = resolveAllCaseSpecs(cases);
+  const caseSlugs = new Set(caseSpecs.map((s) => s.slug));
   const filtered = rawFiles
     .filter((f) => !isIgnorableRawAsset(f))
     .sort((a, b) => a.relPath.localeCompare(b.relPath, 'ko'));
@@ -325,7 +455,7 @@ export function planDistillationGroups(rawFiles: RawFileDescriptor[]): Distillat
       .slice(1)
       .filter((f) => COMPANION_EXTS.has(f.ext));
 
-    const { axis, subdir } = resolveAxisAndSubdir(bucket.top);
+    const { axis, subdir } = resolveAxisAndSubdir(bucket.top, caseSlugs);
     const rawBase = baseNameNoExt(primary.relPath);
     let slug = stableSlug(rawBase);
 
@@ -443,8 +573,11 @@ export function buildDocMetadata(params: {
   extractMethod: ExtractMethod;
   rawArtifacts: RawArtifactRef[];
   nowIso: string;
+  caseSpecs?: ReadonlyArray<ResolvedCaseSpec>;
+  rawMtimeIso?: string | null;
 }): WorkDocFrontmatter {
   const { group, bodyText, extractMethod, rawArtifacts, nowIso } = params;
+  const caseSpecs = params.caseSpecs ?? resolveAllCaseSpecs();
   const primaryName = group.primaryTextFile?.relPath.split('/').pop() ?? group.baseTitle;
 
   // Prefer Markdown H1 title when clean, else filename title
@@ -455,16 +588,20 @@ export function buildDocMetadata(params: {
       ? titleFromBody
       : stripTrailingParenDate(group.baseTitle) || group.baseTitle;
 
-  const { issuedOn, datePrecision } = extractDateFromTextOrName(primaryName, bodyText);
+  const { issuedOn, datePrecision, candidates } = extractDateWithCandidates(
+    primaryName,
+    bodyText,
+    params.rawMtimeIso ?? group.primaryTextFile?.mtimeIso ?? null,
+  );
   const docRole = group.docRoleHint ?? inferDocRole(group.sourceFolder, primaryName, group.exhibitNo);
   const caseNumbers = extractCaseNumbers(`${primaryName}\n${bodyText.slice(0, 6000)}`);
   const citesNorms = extractNormCitations(bodyText.slice(0, 25000));
   const citesPrecedents = caseNumbers.map(canonicalPrecedentId).filter(Boolean);
-  const caseIds = inferCaseIdsFromText(group.sourceFolder, `${primaryName} ${title}`, bodyText);
+  const caseIds = inferCaseIdsFromText(group.sourceFolder, `${primaryName} ${title}`, bodyText, caseSpecs);
 
-  const fallbackTopics = DEFAULT_CASES.filter((c) => caseIds.includes(c.id)).flatMap((c) =>
-    c.topicIds.slice(0, 2),
-  );
+  const fallbackTopics = caseSpecs
+    .filter((c) => caseIds.includes(c.id))
+    .flatMap((c) => c.topicIds.slice(0, 2));
   const topicIds = inferTopicIdsFromText(`${primaryName} ${title}\n${bodyText.slice(0, 8000)}`, fallbackTopics);
 
   const headerLines = bodyText.split(/\r?\n/).slice(0, 25).join('\n');
@@ -508,6 +645,8 @@ export function buildDocMetadata(params: {
     receiver: receiverMatch?.[1]?.trim().slice(0, 80) ?? null,
     issuedOn,
     datePrecision,
+    dateStatus: 'inferred',
+    ...(datePrecision !== 'exact_day' && candidates.length > 0 ? { dateCandidates: candidates } : {}),
     caseNumbers,
     repliesTo: [],
     citesNorms,
@@ -537,6 +676,10 @@ export function buildDefaultCaseDossiers(nowDate: string): CaseDossierRecord[] {
       actions: spec.defaultActions.map((a) => ({ ...a })),
       suppressedEdgeIds: [],
       manualLinks: [],
+      keywords: [...spec.keywords],
+      ...(spec.bindingCaseNumbers ? { bindingCaseNumbers: [...spec.bindingCaseNumbers] } : {}),
+      ...(spec.distinguishCaseNumbers ? { distinguishCaseNumbers: [...spec.distinguishCaseNumbers] } : {}),
+      ...(spec.defaultAgendaYear ? { defaultAgendaYear: spec.defaultAgendaYear } : {}),
     },
     body: `# ${spec.title}\n\n${spec.summary}\n\n## 집행부 메모\n- 이 파일(\`_cases/${spec.slug}.md\`)은 본 사안의 후속조치(\`actions\`), 오탐 억제(\`suppressedEdgeIds\`), 수동 연결(\`manualLinks\`)을 관리하는 정본 문서입니다.\n- \`decision distill\` 재실행 시에도 이 파일은 덮어쓰지 않고 보존됩니다.\n`,
   }));

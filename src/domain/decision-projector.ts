@@ -6,14 +6,13 @@
 import { parseBylawsMarkdown, type BylawArticle } from './bylaws.js';
 import type { ContentGraph } from './content-graph.js';
 import {
-  DISTINGUISH_CASES_RE,
   EXHIBIT_RE,
   IMAGE_EXTS,
   PRINCIPAL_REF_RE,
-  WON_CASES_RE,
+  classifyPrecedentPolarity,
   extractCaseNumbers,
   extractCbaAmendments,
-  extractDateFromTextOrName,
+  extractCoreKeyTakeaway,
   extractKeyFigures,
   extractNormCitations,
   extractTreatmentTermsFromAgreement,
@@ -26,21 +25,26 @@ import {
   stripHtmlBr,
 } from './decision-extractors.js';
 import {
-  DEFAULT_CASES,
   EPISTEMIC_CONFIDENCE,
-  canonicalNormId,
+  NORM_TIER_ORDER,
+  buildActionNodeProps,
   canonicalPrecedentId,
   inferNormTierFromName,
-  normalizeArticleRef,
+  resolveAllCaseSpecs,
   type ArgumentPolarity,
   type CaseDossierRecord,
+  type DerivationTrace,
+  type DocRole,
   type EpistemicOrigin,
   type KgChunk,
   type KgEdge,
   type KgEdgeKind,
   type KgNode,
   type NormTier,
+  type ResolvedCaseSpec,
+  type SuppressedEdgeAuditEntry,
   type VaultDocRecord,
+  type VisibilityTier,
 } from './decision-ontology.js';
 import {
   DEFAULT_STATUTORY_ORGANS,
@@ -84,10 +88,21 @@ export interface UnionReadOnlySnapshot {
   documentLinks: DocumentLedgerLink[];
 }
 
+export interface GraphAuditSummary {
+  undatedDocsCount: number;
+  archiveEdgesCount: number;
+  conflictsCount: number;
+  danglingEdgesDropped: number;
+  staleSuppressedEdgeIds: string[];
+  ambiguousSlots: string[];
+}
+
 export interface GraphExtractionOutput {
   nodes: KgNode[];
   edges: KgEdge[];
   chunks: KgChunk[];
+  suppressedAudit: SuppressedEdgeAuditEntry[];
+  auditSummary: GraphAuditSummary;
 }
 
 
@@ -233,9 +248,23 @@ export function extractGraphFromVaultDocs(params: {
   nowIso?: string;
 }): GraphExtractionOutput {
   const nowIso = params.nowIso ?? new Date().toISOString();
+  const caseSpecs = resolveAllCaseSpecs(params.cases);
+  const caseSlugs = new Set(caseSpecs.map((s) => s.slug));
+  const principalCaseSpec =
+    caseSpecs.find((s) => s.slug === '원청교섭') ??
+    caseSpecs.find((s) => s.keywords.includes('원청')) ??
+    caseSpecs[0] ??
+    null;
+  const principalCaseId = principalCaseSpec?.id ?? null;
+  const defaultAgendaYear =
+    caseSpecs.find((s) => s.slug === '임금교섭')?.defaultAgendaYear ??
+    caseSpecs[0]?.defaultAgendaYear ??
+    '2027';
+
   const nodeMap = new Map<string, KgNode>();
   const edgeMap = new Map<string, KgEdge>();
   const allChunks: KgChunk[] = [];
+  const docById = new Map(params.docs.map((d) => [d.frontmatter.id, d]));
 
   const upsertNode = (node: KgNode): void => {
     const existing = nodeMap.get(node.nodeId);
@@ -354,7 +383,7 @@ export function extractGraphFromVaultDocs(params: {
   }
 
   // 1. Seed Case nodes and curated actions
-  const suppressedEdgeIds = new Set<string>();
+  const suppressedCaseByEdgeId = new Map<string, string>();
   for (const c of params.cases) {
     const fm = c.frontmatter;
     upsertNode({
@@ -375,7 +404,11 @@ export function extractGraphFromVaultDocs(params: {
       origin: 'curated',
       updatedAt: nowIso,
     });
-    for (const sup of fm.suppressedEdgeIds) suppressedEdgeIds.add(sup);
+    for (const sup of fm.suppressedEdgeIds) {
+      if (!suppressedCaseByEdgeId.has(sup)) {
+        suppressedCaseByEdgeId.set(sup, fm.id);
+      }
+    }
     for (const act of fm.actions) {
       upsertNode({
         nodeId: act.actionId,
@@ -383,14 +416,7 @@ export function extractGraphFromVaultDocs(params: {
         label: act.title,
         caseId: fm.id,
         summary: act.note,
-        props: {
-          actionStatus: act.status,
-          clockKind: act.clockKind,
-          dueDate: act.dueDate,
-          baseDate: act.baseDate ?? null,
-          relatedDocId: act.relatedDocId ?? null,
-          ownerRole: act.ownerRole ?? '',
-        },
+        props: buildActionNodeProps(act),
         origin: 'curated',
         updatedAt: nowIso,
       });
@@ -446,11 +472,8 @@ export function extractGraphFromVaultDocs(params: {
     ) {
       continue;
     }
-    const primaryCaseId = resolvePrimaryCaseId(fm);
-    const resolvedDate =
-      fm.datePrecision === 'undated' && fm.reviewStatus !== 'curated'
-        ? extractDateFromTextOrName(fm.id.split(':').pop() ?? fm.title, doc.body)
-        : { issuedOn: fm.issuedOn, datePrecision: fm.datePrecision };
+    const primaryCaseId = resolvePrimaryCaseId(fm, caseSlugs);
+    const keyTakeaway = extractCoreKeyTakeaway(fm.docRole, doc.body);
 
     upsertNode({
       nodeId: fm.id,
@@ -468,8 +491,11 @@ export function extractGraphFromVaultDocs(params: {
         submittedBy: fm.submittedBy ?? null,
         sender: fm.sender ?? null,
         receiver: fm.receiver ?? null,
-        issuedOn: resolvedDate.issuedOn,
-        datePrecision: resolvedDate.datePrecision,
+        issuedOn: fm.issuedOn,
+        datePrecision: fm.datePrecision,
+        dateStatus: fm.dateStatus ?? 'inferred',
+        dateCandidates: fm.dateCandidates ?? [],
+        ...(keyTakeaway ? { keyTakeaway } : {}),
         caseIds: fm.caseIds,
         topicIds: fm.topicIds,
         extractMethod: fm.extractMethod,
@@ -530,35 +556,7 @@ export function extractGraphFromVaultDocs(params: {
       addEdge({ srcId: fm.id, predicate: 'INVOLVES_ACTOR', dstId: 'actor:rep_union:교대노조', origin: 'regex_mention' });
     }
 
-    // Timeline event node for key dated procedural documents
-    if (
-      resolvedDate.issuedOn &&
-      resolvedDate.datePrecision === 'exact_day' &&
-      ['official_sent', 'official_received', 'ruling', 'mediation', 'brief', 'opponent_brief', 'statement', 'demand_agenda'].includes(fm.docRole)
-    ) {
-      const eventId = `event:${resolvedDate.issuedOn}:${fm.id.replace(/^doc:/, '')}`;
-      upsertNode({
-        nodeId: eventId,
-        kind: 'event',
-        label: fm.title,
-        caseId: primaryCaseId,
-        summary: fm.summary,
-        props: {
-          eventDate: resolvedDate.issuedOn,
-          eventKind: fm.docRole,
-          docId: fm.id,
-          submittedBy: fm.submittedBy ?? null,
-        },
-        origin: 'header_meta',
-        updatedAt: nowIso,
-      });
-      if (primaryCaseId) {
-        addEdge({ srcId: eventId, predicate: 'BELONGS_TO_CASE', dstId: primaryCaseId, origin: 'header_meta' });
-      }
-      addEdge({ srcId: eventId, predicate: 'SUPPORTED_BY', dstId: fm.id, origin: 'header_meta' });
-    }
-
-    // Exhibit node
+    // Exhibit node (unused timeline `event` nodes removed in Phase 1)
     if (fm.exhibitNo) {
       const evId = `ev:${fm.sourceFolder}:${fm.exhibitNo.replace(/\s+/g, '-')}`;
       upsertNode({
@@ -616,11 +614,7 @@ export function extractGraphFromVaultDocs(params: {
     // Precedent citations with Dialectical Polarity
     for (const precId of fm.citesPrecedents) {
       const caseNo = precId.replace(/^prec:/, '');
-      const polarity: ArgumentPolarity = WON_CASES_RE.test(caseNo)
-        ? 'binding_ruling'
-        : DISTINGUISH_CASES_RE.test(caseNo)
-          ? 'distinguishing'
-          : 'supporting';
+      const polarity = classifyPrecedentPolarity(caseNo, caseSpecs);
       const forum = caseNo.startsWith('중앙')
         ? '중앙노동위원회'
         : caseNo.startsWith('서울')
@@ -734,6 +728,7 @@ export function extractGraphFromVaultDocs(params: {
             scopeNote: t.scopeNote,
             docId: t.docId,
             issuedOn: t.issuedOn,
+            effectiveOn: t.effectiveOn,
           },
           origin: 'structured_table',
           updatedAt: nowIso,
@@ -749,7 +744,7 @@ export function extractGraphFromVaultDocs(params: {
     }
 
     if (fm.docRole === 'council_minutes') {
-      parseCouncilMinutesTable(doc, upsertNode, addEdge, nowIso);
+      parseCouncilMinutesTable(doc, caseSpecs, principalCaseId, upsertNode, addEdge, nowIso);
     }
 
     if (fm.docRole === 'guideline') {
@@ -782,18 +777,28 @@ export function extractGraphFromVaultDocs(params: {
 
     // Demand agendas (e.g., #### [안건 1-1] ...)
     if (fm.docRole === 'demand_agenda') {
-      parseDemandAgendas(doc, primaryCaseId, upsertNode, addEdge, nowIso);
+      parseDemandAgendas(doc, primaryCaseId, caseSpecs, defaultAgendaYear, upsertNode, addEdge, nowIso);
     }
   }
 
   // 4. Infer official letter REPLIES_TO chains (counterparty-aware + cross-folder + follow-up chain)
-  for (const link of inferLetterReplyLinks(params.docs)) {
+  for (const link of inferLetterReplyLinks(params.docs, caseSlugs)) {
+    const edgeId = makeEdgeId(link.recvDocId, 'REPLIES_TO', link.sentDocId);
+    const trace: DerivationTrace = {
+      ruleId: 'letter:reply_chain',
+      origin: 'header_meta',
+      matchedSignals: link.matchedSignals ?? [],
+      inputIds: [link.sentDocId, link.recvDocId],
+      edgeId,
+      overrideState: 'auto',
+    };
     addEdge({
       srcId: link.recvDocId,
       predicate: 'REPLIES_TO',
       dstId: link.sentDocId,
       origin: 'header_meta',
       evidenceQuote: link.evidenceQuote,
+      props: { derivationTrace: trace },
     });
   }
 
@@ -813,7 +818,7 @@ export function extractGraphFromVaultDocs(params: {
 
   for (const pd of portalDocs) {
     const portalNodeId = `doc:portal:${pd.id}`;
-    const caseIdsMatched = inferCaseIdsFromText('', pd.title, pd.summary);
+    const caseIdsMatched = inferCaseIdsFromText('', pd.title, pd.summary, caseSpecs);
     upsertNode({
       nodeId: portalNodeId,
       kind: 'document',
@@ -899,7 +904,7 @@ export function extractGraphFromVaultDocs(params: {
       });
 
       const matchProbe = `${tx.hang} ${tx.mok} ${tx.note} ${tx.memo}`;
-      for (const spec of DEFAULT_CASES) {
+      for (const spec of caseSpecs) {
         if (spec.keywords.some((kw) => kw.length >= 2 && matchProbe.includes(kw))) {
           addEdge({
             srcId: spec.id,
@@ -926,31 +931,383 @@ export function extractGraphFromVaultDocs(params: {
   // 7. Apply manual links from _cases/*.md (highest priority)
   for (const c of params.cases) {
     for (const ml of c.frontmatter.manualLinks) {
+      const edgeProps: Record<string, unknown> =
+        ml.predicate === 'CONFLICTS_WITH'
+          ? {
+              gapKind: 'COMPLIANCE_GAP',
+              derivationTrace: {
+                ruleId: 'manual:compliance_gap',
+                origin: 'curated',
+                matchedSignals: ['source=case_manual_link'],
+                inputIds: [ml.srcId, ml.dstId],
+                edgeId: makeEdgeId(ml.srcId, ml.predicate, ml.dstId),
+                overrideState: 'manual',
+              } satisfies DerivationTrace,
+            }
+          : {};
       addEdge({
         srcId: ml.srcId,
         predicate: ml.predicate,
         dstId: ml.dstId,
-        polarity: ml.polarity ?? 'neutral',
+        polarity: ml.polarity ?? (ml.predicate === 'CONFLICTS_WITH' ? 'rebutting' : 'neutral'),
         origin: 'curated',
         evidenceQuote: ml.note ?? '',
+        props: edgeProps,
       });
     }
   }
 
-  // 8. Remove suppressed auto-extracted edges (curated edges stay intact)
-  const edges = [...edgeMap.values()].filter(
-    (e) => e.origin === 'curated' || !suppressedEdgeIds.has(e.edgeId),
-  );
+  // Stage A: Drop dangling edges whose endpoints do not exist in nodeMap
+  let danglingEdgesDropped = 0;
+  const validBaseEdges: KgEdge[] = [];
+  for (const e of edgeMap.values()) {
+    if (!nodeMap.has(e.srcId) || !nodeMap.has(e.dstId)) {
+      danglingEdgesDropped += 1;
+      continue;
+    }
+    validBaseEdges.push(e);
+  }
+
+  // Stage B: Pass 1 suppression on base non-curated edges
+  const suppressedAudit: SuppressedEdgeAuditEntry[] = [];
+  const matchedSuppressedEdgeIds = new Set<string>();
+  const survivingBaseEdges: KgEdge[] = [];
+  for (const e of validBaseEdges) {
+    const supCaseId = suppressedCaseByEdgeId.get(e.edgeId);
+    if (e.origin !== 'curated' && supCaseId) {
+      matchedSuppressedEdgeIds.add(e.edgeId);
+      suppressedAudit.push({
+        edgeId: e.edgeId,
+        caseId: supCaseId,
+        srcId: e.srcId,
+        predicate: e.predicate,
+        dstId: e.dstId,
+        reason: 'base_edge_suppressed',
+        status: 'suppressed',
+      });
+      continue;
+    }
+    survivingBaseEdges.push(e);
+  }
+
+  // Stage C: Slot 1 treatment SUPERSEDES derivation + Pass 2 suppression
+  const termBuckets = new Map<string, KgNode[]>();
+  for (const n of nodeMap.values()) {
+    if (n.kind !== 'norm' || n.props.isTreatmentTerm !== true) continue;
+    const year = String(n.props.year ?? '');
+    if (!/^20\d{2}$/.test(year)) continue;
+    const srcDoc = docById.get(String(n.props.docId ?? ''));
+    if (srcDoc && srcDoc.frontmatter.datePrecision === 'undated') continue;
+    const slotKey = `${String(n.props.employmentGroup ?? '')}::${String(n.props.termCategory ?? '')}`;
+    const list = termBuckets.get(slotKey) ?? [];
+    list.push(n);
+    termBuckets.set(slotKey, list);
+  }
+
+  const derivedEdges: KgEdge[] = [];
+  const ambiguousSlotsSet = new Set<string>();
+  const supersededNodeIds = new Set<string>();
+  const outgoingSupersedes = new Set<string>();
+  const suppressedDerivedPairs: Array<{ slotKey: string; newer: KgNode; older: KgNode }> = [];
+
+  for (const [slotKey, group] of termBuckets.entries()) {
+    if (group.length < 2) continue;
+    const sorted = [...group].sort((a, b) => {
+      const yearA = String(a.props.year ?? '');
+      const yearB = String(b.props.year ?? '');
+      const effA = String(a.props.effectiveOn ?? `${yearA}-01-01`);
+      const effB = String(b.props.effectiveOn ?? `${yearB}-01-01`);
+      const issA = String(a.props.issuedOn ?? '');
+      const issB = String(b.props.issuedOn ?? '');
+      const rankA = NORM_TIER_ORDER[(a.props.tier as NormTier) ?? 'side_agreement'] ?? 99;
+      const rankB = NORM_TIER_ORDER[(b.props.tier as NormTier) ?? 'side_agreement'] ?? 99;
+      return (
+        effB.localeCompare(effA) ||
+        yearB.localeCompare(yearA) ||
+        issB.localeCompare(issA) ||
+        rankA - rankB ||
+        a.nodeId.localeCompare(b.nodeId, 'ko')
+      );
+    });
+
+    for (let i = 0; i < sorted.length - 1; i += 1) {
+      const newer = sorted[i]!;
+      const older = sorted[i + 1]!;
+      const newerYear = String(newer.props.year ?? '');
+      const olderYear = String(older.props.year ?? '');
+      const newerEff = String(newer.props.effectiveOn ?? `${newerYear}-01-01`);
+      const olderEff = String(older.props.effectiveOn ?? `${olderYear}-01-01`);
+      const newerIss = String(newer.props.issuedOn ?? '');
+      const olderIss = String(older.props.issuedOn ?? '');
+      const newerRank = NORM_TIER_ORDER[(newer.props.tier as NormTier) ?? 'side_agreement'] ?? 99;
+      const olderRank = NORM_TIER_ORDER[(older.props.tier as NormTier) ?? 'side_agreement'] ?? 99;
+      const newerDoc = docById.get(String(newer.props.docId ?? ''));
+      const olderDoc = docById.get(String(older.props.docId ?? ''));
+
+      const newerYm = (newerIss || newerEff).slice(0, 7);
+      const olderYm = (olderIss || olderEff).slice(0, 7);
+      const sameMonthWithMonthOnly =
+        Boolean(newerYm) &&
+        newerYm === olderYm &&
+        (newerDoc?.frontmatter.datePrecision === 'month_only' ||
+          olderDoc?.frontmatter.datePrecision === 'month_only');
+      const exactSameKey =
+        newerEff === olderEff &&
+        newerYear === olderYear &&
+        newerIss === olderIss &&
+        newerRank === olderRank;
+      const conflictingContent =
+        JSON.stringify(newer.props.figures ?? []) !== JSON.stringify(older.props.figures ?? []) ||
+        String(newer.props.excerpt ?? '') !== String(older.props.excerpt ?? '');
+
+      if (sameMonthWithMonthOnly || (exactSameKey && conflictingContent)) {
+        newer.props.derivationOverrideState = 'ambiguous';
+        older.props.derivationOverrideState = 'ambiguous';
+        ambiguousSlotsSet.add(slotKey);
+        continue;
+      }
+
+      const edgeId = makeEdgeId(newer.nodeId, 'SUPERSEDES', older.nodeId);
+      const supCaseId = suppressedCaseByEdgeId.get(edgeId);
+      if (supCaseId) {
+        matchedSuppressedEdgeIds.add(edgeId);
+        suppressedAudit.push({
+          edgeId,
+          caseId: supCaseId,
+          srcId: newer.nodeId,
+          predicate: 'SUPERSEDES',
+          dstId: older.nodeId,
+          reason: 'derived_supersedes_suppressed',
+          status: 'suppressed',
+        });
+        suppressedDerivedPairs.push({ slotKey, newer, older });
+        continue;
+      }
+
+      const trace: DerivationTrace = {
+        ruleId: 'slot:term_year_supersede',
+        origin: 'structured_table',
+        matchedSignals: [
+          `slot=${slotKey}`,
+          `newerEffectiveOn=${newerEff}`,
+          `olderEffectiveOn=${olderEff}`,
+          `newerYear=${newerYear}`,
+          `olderYear=${olderYear}`,
+        ],
+        inputIds: [String(newer.props.docId ?? newer.nodeId), String(older.props.docId ?? older.nodeId)],
+        edgeId,
+        overrideState: 'auto',
+      };
+      derivedEdges.push({
+        edgeId,
+        srcId: newer.nodeId,
+        predicate: 'SUPERSEDES',
+        dstId: older.nodeId,
+        polarity: 'supporting',
+        weight: EPISTEMIC_CONFIDENCE.structured_table,
+        origin: 'structured_table',
+        chunkId: null,
+        evidenceQuote: `${newerYear} 기준이 ${olderYear} 기준을 대체`,
+        props: { derivationTrace: trace },
+      });
+      older.props.supersededBy = newer.nodeId;
+      supersededNodeIds.add(older.nodeId);
+      outgoingSupersedes.add(newer.nodeId);
+    }
+  }
+
+  // Mark middle-suppressed chains as ambiguous without bridging across the suppressed link
+  for (const pair of suppressedDerivedPairs) {
+    if (outgoingSupersedes.has(pair.older.nodeId)) {
+      pair.newer.props.derivationOverrideState = 'ambiguous';
+      pair.older.props.derivationOverrideState = 'ambiguous';
+      ambiguousSlotsSet.add(pair.slotKey);
+    }
+  }
+
+  const allSurvivingEdges = [...survivingBaseEdges, ...derivedEdges];
+
+  // Stage D: Assign composite 3-tier visibilityTier to nodes and edges
+  const CORE_ACTORS = new Set([
+    'actor:unit:HQ',
+    'actor:employer:지원단',
+    'actor:principal:우정사업본부',
+    'actor:rep_union:교대노조',
+    'actor:commission:노동위원회',
+    'actor:court:법원',
+  ]);
+  const CORE_CASE_DOC_ROLES = new Set<DocRole>([
+    'ruling', 'mediation', 'brief', 'opponent_brief',
+    'official_sent', 'official_received', 'demand_agenda', 'strategy',
+  ]);
+  const CORE_NORM_COUNCIL_DOC_ROLES = new Set<DocRole>([
+    'cba', 'side_agreement', 'wage_agreement', 'guideline', 'council_minutes', 'statement',
+  ]);
+  const isCoreDocRole = (role: DocRole | undefined): boolean =>
+    Boolean(role && (CORE_CASE_DOC_ROLES.has(role) || CORE_NORM_COUNCIL_DOC_ROLES.has(role)));
+
+  const caseNumberSet = new Set<string>();
+  for (const spec of caseSpecs) {
+    for (const cn of spec.caseNumbers) {
+      caseNumberSet.add(cn.replace(/\s+/g, ''));
+    }
+  }
+
+  const coreCitedNormIds = new Set<string>();
+  for (const e of allSurvivingEdges) {
+    if (e.predicate === 'CITES_NORM') {
+      const srcDoc = docById.get(e.srcId);
+      if (srcDoc && isCoreDocRole(srcDoc.frontmatter.docRole)) {
+        coreCitedNormIds.add(e.dstId);
+      }
+    }
+  }
+
+  const nodeTierMap = new Map<string, VisibilityTier>();
+  for (const n of nodeMap.values()) {
+    let tier: VisibilityTier = 'archive';
+    if (n.kind === 'case' || n.kind === 'action' || n.kind === 'agenda' || n.kind === 'claim') {
+      tier = 'core';
+    } else if (n.kind === 'actor') {
+      tier = CORE_ACTORS.has(n.nodeId) ? 'core' : 'supporting';
+    } else if (n.kind === 'document') {
+      if (n.props.isPortalDoc === true) {
+        tier = 'supporting';
+      } else {
+        const docRole = n.props.docRole as DocRole | undefined;
+        const datePrec = String(n.props.datePrecision ?? 'undated');
+        const extractMethod = String(n.props.extractMethod ?? '');
+        if (extractMethod === 'stub_needs_summary' || extractMethod === 'google_shortcut') {
+          tier = 'archive';
+        } else if (docRole === 'reference' || docRole === 'poster') {
+          tier = 'archive';
+        } else if (datePrec === 'undated') {
+          tier = 'archive';
+        } else if (docRole === 'exhibit' || docRole === 'op_minutes') {
+          tier = 'supporting';
+        } else if (isCoreDocRole(docRole)) {
+          tier = datePrec === 'exact_day' ? 'core' : 'supporting';
+        } else {
+          tier = 'supporting';
+        }
+      }
+    } else if (n.kind === 'precedent') {
+      const pol = String(n.props.polarity ?? 'supporting');
+      const cn = String(n.props.caseNo ?? '').replace(/\s+/g, '');
+      if (pol === 'binding_ruling' || pol === 'distinguishing' || (cn && caseNumberSet.has(cn))) {
+        tier = 'core';
+      } else {
+        tier = 'supporting';
+      }
+    } else if (n.kind === 'norm') {
+      if (n.props.isTreatmentTerm === true) {
+        tier = supersededNodeIds.has(n.nodeId) ? 'archive' : 'core';
+      } else {
+        const nTier = String(n.props.tier ?? '');
+        if (nTier === 'cba' || nTier === 'union_bylaws' || nTier === 'admin_guideline') {
+          tier = 'core';
+        } else if (coreCitedNormIds.has(n.nodeId)) {
+          tier = 'core';
+        } else {
+          tier = 'archive';
+        }
+      }
+    } else if (n.kind === 'council_item') {
+      const status = String(n.props.resolutionStatus ?? '');
+      if (n.props.refersToPrincipal === true || status === '미시행 재상정') {
+        tier = 'core';
+      } else if (status === '합의') {
+        tier = 'supporting';
+      } else {
+        tier = 'archive';
+      }
+    } else if (n.kind === 'evidence' || n.kind === 'finance_tx') {
+      tier = 'supporting';
+    }
+    n.props.visibilityTier = tier;
+    nodeTierMap.set(n.nodeId, tier);
+  }
+
+  const CORE_EDGE_PREDICATES = new Set<KgEdgeKind>([
+    'BELONGS_TO_CASE', 'DEFINED_IN_DOC', 'SUPERSEDES', 'CONFLICTS_WITH',
+    'REPLIES_TO', 'REBUTS', 'AMENDS_NORM', 'ESTABLISHES_TERM',
+    'DERIVES_AGENDA', 'TRIGGERS_ACTION', 'REFERS_TO_PRINCIPAL',
+  ]);
+  const SUPPORTING_EDGE_PREDICATES = new Set<KgEdgeKind>([
+    'SUPPORTED_BY', 'CONTRADICTED_BY', 'SUBMITTED_AS_EXHIBIT',
+    'LINKED_PORTAL_DOC', 'FUNDED_BY_TX',
+  ]);
+
+  let archiveEdgesCount = 0;
+  let conflictsCount = 0;
+  for (const e of allSurvivingEdges) {
+    let eTier: VisibilityTier = 'archive';
+    if (CORE_EDGE_PREDICATES.has(e.predicate)) {
+      eTier = 'core';
+    } else if (e.predicate === 'CITES_NORM' || e.predicate === 'CITES_PRECEDENT') {
+      const srcDoc = docById.get(e.srcId);
+      eTier = srcDoc && isCoreDocRole(srcDoc.frontmatter.docRole) ? 'core' : 'supporting';
+    } else if (e.predicate === 'ADDRESSES_CASE') {
+      const srcDoc = docById.get(e.srcId);
+      if (srcDoc && CORE_NORM_COUNCIL_DOC_ROLES.has(srcDoc.frontmatter.docRole)) {
+        eTier = 'core';
+      } else if (e.origin === 'regex_mention') {
+        eTier = 'archive';
+      } else {
+        eTier = nodeTierMap.get(e.srcId) === 'core' ? 'core' : 'archive';
+      }
+    } else if (SUPPORTING_EDGE_PREDICATES.has(e.predicate)) {
+      eTier = 'supporting';
+    } else if (e.predicate === 'INVOLVES_ACTOR') {
+      eTier = e.origin === 'regex_mention' ? 'archive' : 'supporting';
+    }
+    e.props.visibilityTier = eTier;
+    if (eTier === 'archive') archiveEdgesCount += 1;
+    if (e.predicate === 'CONFLICTS_WITH') conflictsCount += 1;
+  }
+
+  const staleSuppressedEdgeIds: string[] = [];
+  for (const [edgeId, caseId] of suppressedCaseByEdgeId.entries()) {
+    if (!matchedSuppressedEdgeIds.has(edgeId)) {
+      staleSuppressedEdgeIds.push(edgeId);
+      suppressedAudit.push({
+        edgeId,
+        caseId,
+        srcId: '',
+        predicate: '',
+        dstId: '',
+        reason: 'no_matching_edge_in_graph',
+        status: 'stale',
+      });
+    }
+  }
+
+  const undatedDocsCount = params.docs.filter(
+    (d) =>
+      d.frontmatter.datePrecision === 'undated' &&
+      d.frontmatter.dateStatus !== 'confirmed_undated',
+  ).length;
 
   return {
     nodes: [...nodeMap.values()],
-    edges,
+    edges: allSurvivingEdges,
     chunks: allChunks,
+    suppressedAudit,
+    auditSummary: {
+      undatedDocsCount,
+      archiveEdgesCount,
+      conflictsCount,
+      danglingEdgesDropped,
+      staleSuppressedEdgeIds,
+      ambiguousSlots: [...ambiguousSlotsSet].sort((a, b) => a.localeCompare(b, 'ko')),
+    },
   };
 }
 
 function parseCouncilMinutesTable(
   doc: VaultDocRecord,
+  caseSpecs: ReadonlyArray<ResolvedCaseSpec>,
+  principalCaseId: string | null,
   upsertNode: (n: KgNode) => void,
   addEdge: (e: {
     srcId: string;
@@ -1009,12 +1366,13 @@ function parseCouncilMinutesTable(
       const resolutionStatus = classifyCouncilStatus(outcomeText);
       const refersToPrincipal = PRINCIPAL_REF_RE.test(fullProbe);
 
-      const itemId = `council:${meetingDate || fm.id.slice(-8)}:${stableSlug(section).slice(0, 12)}:${seq}`;
+      const docSlug = stableSlug(fm.id.replace(/^doc:/, '')).slice(0, 36);
+      const itemId = `council:${docSlug}:${stableSlug(section).slice(0, 12)}:${seq}`;
       upsertNode({
         nodeId: itemId,
         kind: 'council_item',
         label: agendaText.split('\n')[0]!.replace(/^[▣○·-]\s*/, '').slice(0, 110),
-        caseId: refersToPrincipal ? 'case:원청교섭' : null,
+        caseId: refersToPrincipal ? principalCaseId : null,
         summary: outcomeText.slice(0, 240),
         props: {
           meetingDate,
@@ -1044,16 +1402,18 @@ function parseCouncilMinutesTable(
           origin: 'structured_table',
           evidenceQuote: outcomeText.slice(0, 180),
         });
-        addEdge({
-          srcId: itemId,
-          predicate: 'ADDRESSES_CASE',
-          dstId: 'case:원청교섭',
-          polarity: 'supporting',
-          origin: 'structured_table',
-        });
+        if (principalCaseId) {
+          addEdge({
+            srcId: itemId,
+            predicate: 'ADDRESSES_CASE',
+            dstId: principalCaseId,
+            polarity: 'supporting',
+            origin: 'structured_table',
+          });
+        }
       }
-      for (const spec of DEFAULT_CASES) {
-        if (spec.id === 'case:원청교섭' && refersToPrincipal) continue;
+      for (const spec of caseSpecs) {
+        if (spec.id === principalCaseId && refersToPrincipal) continue;
         if (spec.keywords.some((kw) => kw.length >= 2 && fullProbe.includes(kw))) {
           addEdge({
             srcId: itemId,
@@ -1178,6 +1538,8 @@ function parseRebuttalTables(
 function parseDemandAgendas(
   doc: VaultDocRecord,
   primaryCaseId: string | null,
+  caseSpecs: ReadonlyArray<ResolvedCaseSpec>,
+  defaultAgendaYear: string,
   upsertNode: (n: KgNode) => void,
   addEdge: (e: {
     srcId: string;
@@ -1190,7 +1552,7 @@ function parseDemandAgendas(
   nowIso: string,
 ): void {
   const yearMatch = doc.frontmatter.title.match(/(202\d)년도?/);
-  const targetYear = yearMatch?.[1] ?? '2027';
+  const targetYear = yearMatch?.[1] ?? defaultAgendaYear;
   const lines = doc.body.split(/\r?\n/);
 
   for (let i = 0; i < lines.length; i += 1) {
@@ -1237,7 +1599,7 @@ function parseDemandAgendas(
         origin: 'structured_table',
       });
     }
-    for (const spec of DEFAULT_CASES) {
+    for (const spec of caseSpecs) {
       if (spec.id === primaryCaseId) continue;
       if (spec.keywords.some((kw) => kw.length >= 2 && `${title}\n${bodyText}`.includes(kw))) {
         addEdge({

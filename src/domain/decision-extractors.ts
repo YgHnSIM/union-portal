@@ -8,7 +8,12 @@ import {
   isIsoDate,
   normalizeArticleRef,
   normalizeKoreanLawName,
+  resolveAllCaseSpecs,
+  type ArgumentPolarity,
+  type DateCandidate,
   type DatePrecision,
+  type DocRole,
+  type ResolvedCaseSpec,
   type VaultDocRecord,
   type WorkDocFrontmatter,
 } from './decision-ontology.js';
@@ -89,6 +94,7 @@ export interface ExtractedTreatmentTerm {
   scopeNote: string | null;
   docId: string;
   issuedOn: string | null;
+  effectiveOn: string | null;
   tier: 'wage_agreement' | 'side_agreement';
 }
 
@@ -483,12 +489,13 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
 
   // Determine target year: id "(20XX년)" -> title "'XX년" -> title "20XX년" -> issuedOn year
   const shortTitleYear = fm.title.match(/'(\d{2})년도?/)?.[1];
-  const year =
+  const rawYear =
     docSlug.match(/\(?(20\d{2})년\)?/)?.[1] ??
     (shortTitleYear ? `20${shortTitleYear}` : null) ??
     fm.title.match(/(20\d{2})년/)?.[1] ??
     fm.issuedOn?.slice(0, 4) ??
-    '연도미상';
+    '';
+  const year = /^20\d{2}$/.test(rawYear) ? rawYear : '연도미상';
 
   // Preprocess body: drop top metadata bullets & # title, stop before signature/appendix salary table
   const rawLines = doc.body.split(/\r?\n/);
@@ -552,8 +559,12 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
   let hasArticleScopedRule = false;
   let scopeClauseRef: string | null = null;
   const metaClauseIndices = new Set<number>();
+  let docEffectiveOn: string | null = null;
+  const docEffectiveExcludedArticles = new Set<string>();
+  const articleEffectiveOn = new Map<string, string>();
 
-  clauses.forEach((cl, idx) => {
+  for (let idx = 0; idx < clauses.length; idx += 1) {
+    const cl = clauses[idx]!;
     const cleanHeading = (cl.heading ?? '').replace(/\s+/g, '');
     const textWithoutLeadNum = cl.text.replace(ARTICLE_HEAD_RE, '').replace(/^\d+\.\s*/, '').trim();
     const isMetaTitle = Boolean(cl.heading && META_CLAUSE_TITLE_RE.test(cl.heading.trim()));
@@ -564,13 +575,26 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
 
     if (isMetaTitle || isMetaLead) {
       metaClauseIndices.add(idx);
+      const eff = extractEffectiveOnFromClause(textWithoutLeadNum);
+      if (eff.effectiveOn) {
+        if (eff.targetArticles.length > 0 && eff.excludedArticles.length === 0) {
+          for (const art of eff.targetArticles) {
+            articleEffectiveOn.set(art, eff.effectiveOn);
+          }
+        } else if (!docEffectiveOn) {
+          docEffectiveOn = eff.effectiveOn;
+          for (const exArt of eff.excludedArticles) {
+            docEffectiveExcludedArticles.add(exArt);
+          }
+        }
+      }
     }
-    if (!isScopeTitle && !(isMetaLead && /적용한다/.test(textWithoutLeadNum))) return;
+    if (!isScopeTitle && !(isMetaLead && /적용한다/.test(textWithoutLeadNum))) continue;
 
     const { matched } = matchClauseGroups(textWithoutLeadNum);
     const primaryMatched = matched.filter((g) => g !== '단시간');
     if (primaryMatched.length === 0 && !cleanHeading.includes('적용범위') && !cleanHeading.includes('적용대상')) {
-      return;
+      continue;
     }
     const scopeTargets = matched.length > 0 ? matched : docDefaultGroups;
     const citedArticles = [...textWithoutLeadNum.matchAll(/제(\d+)조(?:의(\d+))?/g)].map((m) =>
@@ -590,7 +614,7 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
     } else {
       docScopeGroups = scopeTargets;
     }
-  });
+  }
 
   // Second pass: emit clause-scoped treatment terms merged per (empGroup, termCategory) within doc
   const tier: 'wage_agreement' | 'side_agreement' =
@@ -603,6 +627,7 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
     figures: Set<string>;
     clauseRefs: string[];
     scopeNotes: string[];
+    effectiveOn: string | null;
   }
   const merged = new Map<string, MergedTerm>();
 
@@ -666,6 +691,18 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
       }
 
       for (const catKey of categories) {
+        let clauseEff: string | null = extractEffectiveOnFromClause(cl.text).effectiveOn;
+        if (!clauseEff && cl.articleNo) {
+          clauseEff = articleEffectiveOn.get(cl.articleNo) ?? null;
+        }
+        if (
+          !clauseEff &&
+          docEffectiveOn &&
+          (!cl.articleNo || !docEffectiveExcludedArticles.has(cl.articleNo))
+        ) {
+          clauseEff = docEffectiveOn;
+        }
+
         const key = `${empGroup}::${catKey}`;
         const existing = merged.get(key);
         if (!existing) {
@@ -677,6 +714,7 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
             figures: new Set(figs),
             clauseRefs: cl.clauseRef ? [cl.clauseRef] : [],
             scopeNotes: scopeNote ? [scopeNote] : [],
+            effectiveOn: clauseEff,
           });
         } else {
           if (!existing.excerpts.includes(excerpt)) existing.excerpts.push(excerpt);
@@ -688,6 +726,9 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
           }
           if (scopeNote && !existing.scopeNotes.includes(scopeNote)) {
             existing.scopeNotes.push(scopeNote);
+          }
+          if (!existing.effectiveOn && clauseEff) {
+            existing.effectiveOn = clauseEff;
           }
         }
       }
@@ -707,6 +748,7 @@ export function extractTreatmentTermsFromAgreement(doc: VaultDocRecord): Extract
       scopeNote: entry.scopeNotes.length > 0 ? entry.scopeNotes.join(' · ') : null,
       docId: fm.id,
       issuedOn: fm.issuedOn,
+      effectiveOn: entry.effectiveOn,
       tier,
     };
   });
@@ -831,6 +873,192 @@ export function extractDateFromTextOrName(
   return { issuedOn: null, datePrecision: 'undated' };
 }
 
+export function extractDateWithCandidates(
+  fileName: string,
+  body: string,
+  rawMtimeIso?: string | null,
+): { issuedOn: string | null; datePrecision: DatePrecision; candidates: DateCandidate[] } {
+  const primary = extractDateFromTextOrName(fileName, body);
+  const candidates: DateCandidate[] = [];
+  const seen = new Set<string>();
+  const pushCandidate = (cand: DateCandidate): void => {
+    const key = `${cand.source}|${cand.precision}|${cand.date}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    candidates.push(cand);
+  };
+
+  const toIso = (y: string, m: string, d: string): string | null => {
+    const iso = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
+    return isIsoDate(iso) ? iso : null;
+  };
+
+  const name = fileName.normalize('NFC');
+  for (const m of name.matchAll(/((?:19|20)\d{2})[-.\s](\d{1,2})[-.\s](\d{1,2})/g)) {
+    const iso = toIso(m[1]!, m[2]!, m[3]!);
+    if (iso) {
+      pushCandidate({ date: iso, precision: 'exact_day', source: 'filename', snippet: name.slice(0, 80) });
+    }
+  }
+  const compactFn = name.match(/(?:^|[_\s(-])((?:19|20)\d{2})(\d{2})(\d{2})(?:$|[_\s.)-])/);
+  if (compactFn) {
+    const iso = toIso(compactFn[1]!, compactFn[2]!, compactFn[3]!);
+    if (iso) {
+      pushCandidate({ date: iso, precision: 'exact_day', source: 'filename', snippet: name.slice(0, 80) });
+    }
+  }
+  const ymFn = name.match(/(?:^|[_\s])((?:19|20)\d{2})(0[1-9]|1[0-2])(?:$|[_\s.])/);
+  if (ymFn) {
+    pushCandidate({
+      date: `${ymFn[1]}-${ymFn[2]}-01`,
+      precision: 'month_only',
+      source: 'filename',
+      snippet: name.slice(0, 80),
+    });
+  }
+
+  const lines = body.split(/\r?\n/);
+  const fullDateRe = /((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*일?/;
+  const ymDateRe = /((?:19|20)\d{2})\s*[.\-/년]\s*(0?[1-9]|1[0-2])\s*월/;
+  lines.slice(0, 45).forEach((rawLine, idx) => {
+    const line = rawLine.trim();
+    if (!line || line.includes('<개정') || line.includes('[본조신설') || line.includes('<신설')) return;
+    const source: DateCandidate['source'] =
+      line.startsWith('|') || /(?:일자|시행일|체결일|발행일|작성일|선고일|결정일|date)/i.test(line)
+        ? 'body_table'
+        : 'body_heading';
+    if (idx >= 25 && source === 'body_heading') return;
+    const dm = line.match(fullDateRe);
+    if (dm) {
+      const iso = toIso(dm[1]!, dm[2]!, dm[3]!);
+      if (iso) {
+        pushCandidate({ date: iso, precision: 'exact_day', source, snippet: line.replace(/\s+/g, ' ').slice(0, 100) });
+        return;
+      }
+    }
+    const ymm = line.match(ymDateRe);
+    if (ymm) {
+      pushCandidate({
+        date: `${ymm[1]}-${ymm[2]!.padStart(2, '0')}-01`,
+        precision: 'month_only',
+        source,
+        snippet: line.replace(/\s+/g, ' ').slice(0, 100),
+      });
+    }
+  });
+
+  if (rawMtimeIso && /^\d{4}-\d{2}-\d{2}/.test(rawMtimeIso)) {
+    const mDate = rawMtimeIso.slice(0, 10);
+    if (isIsoDate(mDate)) {
+      pushCandidate({
+        date: mDate,
+        precision: 'exact_day',
+        source: 'raw_mtime_ref_only',
+        snippet: '원본 파일 수정시각 (참고용 · 자동 적용 금지)',
+      });
+    }
+  }
+
+  return {
+    issuedOn: primary.issuedOn,
+    datePrecision: primary.datePrecision,
+    candidates: candidates.slice(0, 12),
+  };
+}
+
+export function extractEffectiveOnFromClause(text: string): {
+  effectiveOn: string | null;
+  excludedArticles: string[];
+  targetArticles: string[];
+} {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const excludedArticles: string[] = [];
+  const targetArticles: string[] = [];
+
+  for (const em of clean.matchAll(/((?:제\d+조(?:의\d+)?(?:\s*,\s*|\s*및\s*)?)+)\s*(?:을|를)?\s*제외/g)) {
+    for (const art of em[1]!.matchAll(/제\d+조(?:의\d+)?/g)) {
+      if (!excludedArticles.includes(art[0])) excludedArticles.push(art[0]);
+    }
+  }
+  const withoutExcluded = clean.replace(/((?:제\d+조(?:의\d+)?(?:\s*,\s*|\s*및\s*)?)+)\s*(?:을|를)?\s*제외(?:한|하고)?/g, '');
+  if (/(?:적용한다|시행한다|시행일|효력)/.test(withoutExcluded)) {
+    for (const tm of withoutExcluded.matchAll(/제\d+조(?:의\d+)?/g)) {
+      if (!excludedArticles.includes(tm[0]) && !targetArticles.includes(tm[0])) {
+        targetArticles.push(tm[0]);
+      }
+    }
+  }
+
+  const effPatterns = [
+    /시행일?\s*[:：]?\s*((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})/,
+    /((?:19|20)\d{2})\s*[.\-/년]\s*(\d{1,2})\s*[.\-/월]\s*(\d{1,2})\s*\.?\s*일?\s*(?:자로\s*|부터\s*)?(?:적용|시행)/,
+  ];
+  let effectiveOn: string | null = null;
+  for (const re of effPatterns) {
+    const m = clean.match(re);
+    if (m) {
+      const candidate = `${m[1]}-${m[2]!.padStart(2, '0')}-${m[3]!.padStart(2, '0')}`;
+      if (isIsoDate(candidate)) {
+        effectiveOn = candidate;
+        break;
+      }
+    }
+  }
+
+  return { effectiveOn, excludedArticles, targetArticles };
+}
+
+const TAKEAWAY_ROLES = new Set<DocRole>(['ruling', 'mediation', 'official_sent', 'official_received']);
+const TAKEAWAY_ANCHOR_RE = /^(?:#{1,4}\s+)?\*{0,2}(?:\d+\.\s*)?(주문|조정\s*조항|요구\s*사항|요구\s*내용|회신\s*내용|회신|답변\s*내용|답변|결론)\*{0,2}\s*[:：]?\s*(.*)$/;
+
+export function extractCoreKeyTakeaway(docRole: DocRole, body: string): string | null {
+  if (!TAKEAWAY_ROLES.has(docRole)) return null;
+  const lines = String(body ?? '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trim = lines[i]!.trim();
+    const m = trim.match(TAKEAWAY_ANCHOR_RE);
+    if (!m) continue;
+    const collected: string[] = [];
+    const inlineRest = m[2]?.replace(/[*_`|>]/g, '').trim();
+    if (inlineRest) collected.push(inlineRest);
+    for (let j = i + 1; j < lines.length && collected.length < 3; j += 1) {
+      const next = lines[j]!.trim();
+      if (!next) {
+        if (collected.length > 0) break;
+        continue;
+      }
+      if (/^#{1,4}\s+/.test(next) || next === '---') break;
+      const cleaned = next.replace(/^[-*]\s+/, '').replace(/[*_`|>]/g, '').replace(/\s+/g, ' ').trim();
+      if (cleaned) collected.push(cleaned);
+    }
+    const joined = collected.join(' ').trim();
+    if (joined.length >= 8) {
+      return joined.length <= 280 ? joined : `${joined.slice(0, 277)}...`;
+    }
+  }
+  return null;
+}
+
+export function classifyPrecedentPolarity(
+  caseNo: string,
+  caseSpecs?: ReadonlyArray<ResolvedCaseSpec>,
+): ArgumentPolarity {
+  const norm = String(caseNo ?? '').replace(/\s+/g, '');
+  if (!norm) return 'supporting';
+  const specs = caseSpecs ?? resolveAllCaseSpecs();
+  for (const spec of specs) {
+    if (spec.bindingCaseNumbers.some((cn) => cn.replace(/\s+/g, '') === norm)) {
+      return 'binding_ruling';
+    }
+  }
+  for (const spec of specs) {
+    if (spec.distinguishCaseNumbers.some((cn) => cn.replace(/\s+/g, '') === norm)) {
+      return 'distinguishing';
+    }
+  }
+  return 'supporting';
+}
+
 
 export function extractCaseNumbers(text: string): string[] {
   const out = new Set<string>();
@@ -870,10 +1098,15 @@ export interface LetterReplyLink {
   recvDocId: string;
   sentDocId: string;
   evidenceQuote: string;
+  matchedSignals?: string[];
 }
 
-export function resolvePrimaryCaseId(fm: WorkDocFrontmatter): string | null {
-  if (CASE_FOLDER_NAMES.has(fm.sourceFolder)) {
+export function resolvePrimaryCaseId(
+  fm: WorkDocFrontmatter,
+  caseSlugs?: ReadonlySet<string>,
+): string | null {
+  const slugs = caseSlugs ?? CASE_FOLDER_NAMES;
+  if (slugs.has(fm.sourceFolder)) {
     return `case:${fm.sourceFolder}`;
   }
   return fm.caseIds[0] ?? null;
@@ -973,7 +1206,10 @@ export function inferLetterCounterparty(doc: VaultDocRecord): LetterCounterparty
   return 'unknown';
 }
 
-export function inferLetterReplyLinks(docs: ReadonlyArray<VaultDocRecord>): LetterReplyLink[] {
+export function inferLetterReplyLinks(
+  docs: ReadonlyArray<VaultDocRecord>,
+  caseSlugs?: ReadonlySet<string>,
+): LetterReplyLink[] {
   const sentDocs = docs
     .filter((d) => d.frontmatter.docRole === 'official_sent' && d.frontmatter.issuedOn && d.frontmatter.datePrecision === 'exact_day')
     .sort((a, b) => (a.frontmatter.issuedOn ?? '').localeCompare(b.frontmatter.issuedOn ?? ''));
@@ -986,7 +1222,7 @@ export function inferLetterReplyLinks(docs: ReadonlyArray<VaultDocRecord>): Lett
     id: doc.frontmatter.id,
     date: doc.frontmatter.issuedOn!,
     party: inferLetterCounterparty(doc),
-    primaryCaseId: resolvePrimaryCaseId(doc.frontmatter),
+    primaryCaseId: resolvePrimaryCaseId(doc.frontmatter, caseSlugs),
     caseSet: new Set(doc.frontmatter.caseIds),
     docNums: extractOfficialDocNumbers(doc.body.slice(0, 1200)),
     titleKeywords: extractTitleKeywords(doc.frontmatter.title),
@@ -1000,18 +1236,23 @@ export function inferLetterReplyLinks(docs: ReadonlyArray<VaultDocRecord>): Lett
   const links: LetterReplyLink[] = [];
   const seenEdge = new Set<string>();
   const repliedSentIds = new Set<string>();
-  const pushLink = (recvDocId: string, sentDocId: string, evidenceQuote: string): void => {
+  const pushLink = (
+    recvDocId: string,
+    sentDocId: string,
+    evidenceQuote: string,
+    matchedSignals: string[],
+  ): void => {
     const k = `${recvDocId}|${sentDocId}`;
     if (seenEdge.has(k)) return;
     seenEdge.add(k);
     repliedSentIds.add(sentDocId);
-    links.push({ recvDocId, sentDocId, evidenceQuote });
+    links.push({ recvDocId, sentDocId, evidenceQuote, matchedSignals });
   };
 
   for (const recv of recvDocs) {
     const recvDate = recv.frontmatter.issuedOn!;
     const recvParty = inferLetterCounterparty(recv);
-    const recvPrimary = resolvePrimaryCaseId(recv.frontmatter);
+    const recvPrimary = resolvePrimaryCaseId(recv.frontmatter, caseSlugs);
     const recvCases = new Set(recv.frontmatter.caseIds);
     const recvCitedDates = extractCitedIsoDates(recv.body.slice(0, 2000));
     const recvCitedNums = extractOfficialDocNumbers(recv.body.slice(0, 2000));
@@ -1022,17 +1263,25 @@ export function inferLetterReplyLinks(docs: ReadonlyArray<VaultDocRecord>): Lett
       continue;
     }
 
-    const candidates: Array<{ sent: (typeof sentMeta)[number]; score: number; days: number }> = [];
+    const candidates: Array<{
+      sent: (typeof sentMeta)[number];
+      score: number;
+      days: number;
+      citesDocNum: boolean;
+      citesDate: boolean;
+    }> = [];
     for (const s of sentMeta) {
       const days = Math.round(
         (Date.parse(`${recvDate}T00:00:00Z`) - Date.parse(`${s.date}T00:00:00Z`)) / 86400000,
       );
-      if (days < 0 || days > 30) continue;
+      if (days < 0 || days > 60) continue;
       if (recvParty !== 'unknown' && s.party !== 'unknown' && recvParty !== s.party) continue;
 
       const caseOverlap = [...recvCases].some((cid) => s.caseSet.has(cid));
       const citesDocNum = [...s.docNums].some((num) => recvCitedNums.has(num));
       const citesDate = recvCitedDates.has(s.date);
+      // Beyond 30 days (31-60), require explicit document number or outbound date citation
+      if (days > 30 && !citesDocNum && !citesDate) continue;
       if (!caseOverlap && !citesDocNum && !citesDate) continue;
 
       let score = 0;
@@ -1047,16 +1296,31 @@ export function inferLetterReplyLinks(docs: ReadonlyArray<VaultDocRecord>): Lett
         if (s.titleKeywords.has(kw)) kwOverlap += 1;
       }
       score += kwOverlap * 12;
-      // Prefer more recent outbound letters within 30 days
-      score += Math.max(0, 30 - days) * 0.1;
+      // Prefer more recent outbound letters within window
+      score += Math.max(0, 60 - days) * 0.1;
 
-      candidates.push({ sent: s, score, days });
+      candidates.push({ sent: s, score, days, citesDocNum, citesDate });
     }
 
     if (candidates.length === 0) continue;
     candidates.sort((a, b) => b.score - a.score || a.days - b.days || a.sent.id.localeCompare(b.sent.id, 'ko'));
-    const best = candidates[0]!.sent;
-    pushLink(recv.frontmatter.id, best.id, `${best.date} 발신 → ${recvDate} 회신`);
+    const top = candidates[0]!;
+    const runnerUpScore = candidates[1] ? Number(candidates[1].score.toFixed(1)) : 0;
+    const best = top.sent;
+    const matchedSignals = [
+      `citesDocNum=${top.citesDocNum}`,
+      `citesDate=${top.citesDate}`,
+      `party=${best.party}`,
+      `days=${top.days}`,
+      `score=${Number(top.score.toFixed(1))}`,
+      `runnerUpScore=${runnerUpScore}`,
+    ];
+    pushLink(
+      recv.frontmatter.id,
+      best.id,
+      `${best.date} 발신 → ${recvDate} 회신`,
+      matchedSignals,
+    );
 
     // Chain-resolve an earlier unanswered outbound letter explicitly referenced by a follow-up letter (2차/재요청)
     if (best.isFollowUp) {
@@ -1066,7 +1330,7 @@ export function inferLetterReplyLinks(docs: ReadonlyArray<VaultDocRecord>): Lett
         const daysToRecv = Math.round(
           (Date.parse(`${recvDate}T00:00:00Z`) - Date.parse(`${earlier.date}T00:00:00Z`)) / 86400000,
         );
-        if (daysToRecv < 0 || daysToRecv > 30) continue;
+        if (daysToRecv < 0 || daysToRecv > 60) continue;
         if (best.party !== 'unknown' && earlier.party !== best.party) continue;
         if (best.primaryCaseId && earlier.primaryCaseId !== best.primaryCaseId) continue;
         if (!best.citedDates.has(earlier.date)) continue;
@@ -1074,6 +1338,13 @@ export function inferLetterReplyLinks(docs: ReadonlyArray<VaultDocRecord>): Lett
           recv.frontmatter.id,
           earlier.id,
           `${earlier.date} 발신(선행) → ${best.date} 재요청·${recvDate} 회신`,
+          [
+            `citesDocNum=false`,
+            `citesDate=true`,
+            `party=${earlier.party}`,
+            `days=${daysToRecv}`,
+            `chainFollowUp=${best.id}`,
+          ],
         );
       }
     }
@@ -1086,14 +1357,17 @@ export function inferCaseIdsFromText(
   sourceFolder: string,
   title: string,
   body: string,
+  caseSpecs?: ReadonlyArray<ResolvedCaseSpec>,
 ): string[] {
+  const specs = caseSpecs ?? resolveAllCaseSpecs();
+  const slugSet = new Set(specs.map((s) => s.slug));
   const out = new Set<string>();
-  const primary = CASE_FOLDER_NAMES.has(sourceFolder) ? `case:${sourceFolder}` : null;
+  const primary = slugSet.has(sourceFolder) ? `case:${sourceFolder}` : null;
   if (primary) {
     out.add(primary);
   }
   const probe = `${title}\n${body}`;
-  for (const c of DEFAULT_CASES) {
+  for (const c of specs) {
     if (out.has(c.id)) continue;
     let hits = 0;
     for (const kw of c.keywords) {

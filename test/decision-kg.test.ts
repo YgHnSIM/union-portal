@@ -9,10 +9,28 @@ import { handleDecisionMcpRequest, DECISION_MCP_TOOLS } from '../src/decision/mc
 import { startDecisionWorkbenchServer } from '../src/decision/server.js';
 import { DecisionWorkbench, InMemoryDecisionWorkbenchStore } from '../src/decision/workbench.js';
 import { handleDecisionWorkbenchRequest } from '../src/decision/workbench-router.js';
-import { mergeVaultDocUpdate } from '../src/domain/decision-distill.js';
+import {
+  buildSha256DateIndex,
+  inheritConfirmedDate,
+  mergeVaultDocUpdate,
+} from '../src/domain/decision-distill.js';
+import {
+  buildCaseBriefingView,
+  buildRebuttalMatrix,
+  detectActionAlerts,
+  evaluateGraphSemanticAudit,
+  extractSubgraph,
+  redactKgNode,
+  redactVaultDoc,
+  renderDecisionBrief,
+  type BriefInputData,
+} from '../src/domain/decision-engine.js';
 import {
   extractCbaAmendments,
+  extractCoreKeyTakeaway,
   extractDateFromTextOrName,
+  extractDateWithCandidates,
+  extractEffectiveOnFromClause,
   extractTreatmentTermsFromAgreement,
   inferCaseIdsFromText,
   inferLetterCounterparty,
@@ -27,11 +45,22 @@ import {
   serializeYamlFrontmatter,
 } from '../src/domain/frontmatter.js';
 import {
+  buildActionNodeProps,
   canonicalNormId,
   normalizeKoreanLawName,
+  resolveAllCaseSpecs,
+  validateCaseDossierFrontmatter,
+  validateWorkDocFrontmatter,
+  type CaseDossierRecord,
+  type KgEdge,
+  type KgNode,
   type VaultDocRecord,
   type WorkDocFrontmatter,
 } from '../src/domain/decision-ontology.js';
+import {
+  signTimestampedHttpSyncRequest,
+  verifyTimestampedHttpSyncRequest,
+} from '../src/domain/sync-auth.js';
 import { renderDecisionWorkbenchHtml } from '../src/decision/ui.js';
 import { pushDecisionToCloud, signDecisionSyncPayload } from '../src/services/decision-cloud-push.js';
 import { DecisionService } from '../src/services/decision-service.js';
@@ -352,7 +381,8 @@ test('Work -> work-md distill(비파괴·curated 보호) -> KG sync -> 검색·�
       redactPii: true,
       todayIso: '2026-12-30',
     });
-    assert.ok(brief.markdown.includes('OP_COMMITTEE'));
+    assert.ok(brief.markdown.includes('운영위원회'));
+    assert.ok(!brief.markdown.includes('OP_COMMITTEE'));
     assert.ok(brief.markdown.includes('과반 의결정족수'));
     assert.ok(!brief.markdown.includes('홍길동'), 'synthetic name must be redacted');
     assert.ok(!brief.markdown.includes('김철수'), 'synthetic name must be redacted');
@@ -1077,7 +1107,8 @@ test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 �
   );
   assert.equal(okBrief?.status, 200);
   const briefJson = (await okBrief!.json()) as { markdown: string };
-  assert.ok(briefJson.markdown.includes('OP_COMMITTEE'));
+  assert.ok(briefJson.markdown.includes('운영위원회'));
+  assert.ok(!briefJson.markdown.includes('OP_COMMITTEE'));
 
   // 4. MCP works directly against DecisionWorkbench
   const mcpRes = await handleDecisionMcpRequest(wb, {
@@ -1246,4 +1277,749 @@ test('extractGraphFromVaultDocs는 parseBylawsMarkdown을 재사용해 중복 �
   assert.equal(byId.get('norm:조합규약:제37조')?.label, '조합규약 제37조【결산】');
   assert.equal(byId.get('norm:조합규약:제37조-2')?.label, '조합규약 제37조【노동쟁의】');
   assert.equal(byId.get('norm:조합규약:부칙-제1조')?.label, '조합규약 부칙 제1조【시행일】');
+});
+
+test('Slice 1: validateWorkDocFrontmatter 및 validateCaseDossierFrontmatter 교차 불변식 검증', () => {
+  const validBase: WorkDocFrontmatter = {
+    id: 'doc:임금교섭:inv-1',
+    title: '불변식 점검 문서',
+    vaultAxis: '사안',
+    sourceFolder: '임금교섭',
+    caseIds: ['case:임금교섭'],
+    topicIds: [],
+    docRole: 'official_sent',
+    issuedOn: '2026-10-01',
+    datePrecision: 'exact_day',
+    dateStatus: 'confirmed',
+    caseNumbers: [],
+    repliesTo: [],
+    citesNorms: [],
+    citesPrecedents: [],
+    extractMethod: 'paired_md',
+    reviewStatus: 'auto',
+    summary: '요약',
+    rawArtifacts: [],
+    distilledAt: '2026-10-01T00:00:00Z',
+  };
+  assert.equal(validateWorkDocFrontmatter(validBase).valid, true);
+  assert.equal(
+    validateWorkDocFrontmatter({ ...validBase, dateStatus: 'confirmed_undated', issuedOn: null, datePrecision: 'undated' }).valid,
+    true,
+  );
+  assert.equal(
+    validateWorkDocFrontmatter({ ...validBase, dateStatus: 'confirmed_undated', issuedOn: '2026-10-01', datePrecision: 'exact_day' }).valid,
+    false,
+  );
+  assert.equal(
+    validateWorkDocFrontmatter({ ...validBase, datePrecision: 'month_only', issuedOn: '2026-10-15' }).valid,
+    false,
+  );
+  assert.equal(
+    validateWorkDocFrontmatter({ ...validBase, datePrecision: 'month_only', issuedOn: '2026-10-01' }).valid,
+    true,
+  );
+  assert.equal(
+    validateWorkDocFrontmatter({ ...validBase, datePrecision: 'exact_day', issuedOn: null }).valid,
+    false,
+  );
+  assert.equal(
+    validateWorkDocFrontmatter({ ...validBase, datePrecision: 'undated', issuedOn: '2026-10-01' }).valid,
+    false,
+  );
+  assert.equal(
+    validateWorkDocFrontmatter({ ...validBase, dateStatus: 'bogus_status' }).valid,
+    false,
+  );
+
+  const validCase = {
+    id: 'case:테스트사안',
+    title: '테스트 사안',
+    status: 'active',
+    actions: [{ actionId: 'act:1', status: 'open' }],
+    suppressedEdgeIds: [],
+    manualLinks: [{ srcId: 'case:테스트사안', predicate: 'CONFLICTS_WITH', dstId: 'norm:단체협약:제1조' }],
+  };
+  assert.equal(validateCaseDossierFrontmatter(validCase).valid, true);
+  assert.equal(
+    validateCaseDossierFrontmatter({
+      ...validCase,
+      manualLinks: [{ srcId: 'case:테스트사안', predicate: 'INVALID_PRED', dstId: 'norm:단체협약:제1조' }],
+    }).valid,
+    false,
+  );
+});
+
+test('Slice 1: extractDateWithCandidates·extractEffectiveOnFromClause·extractCoreKeyTakeaway 동작', () => {
+  const dated = extractDateWithCandidates(
+    '202607_운영위원회_회의록.md',
+    '| 작성일 | 2026-07-12 |\n## 안건\n논의 내용',
+    '2026-12-30T09:00:00Z',
+  );
+  assert.equal(dated.issuedOn, '2026-07-12');
+  assert.equal(dated.datePrecision, 'exact_day');
+  assert.ok(dated.candidates.some((c) => c.source === 'raw_mtime_ref_only' && c.date === '2026-12-30'));
+  assert.notEqual(dated.issuedOn, '2026-12-30');
+
+  const eff = extractEffectiveOnFromClause(
+    '제9조(적용시기) 제1조를 제외하고 2026년 1월 1일부터 적용한다.',
+  );
+  assert.equal(eff.effectiveOn, '2026-01-01');
+  assert.deepEqual(eff.excludedArticles, ['제1조']);
+
+  const agreement = makeSyntheticAgreement(
+    'doc:임금협약:2025-12-20_정규직_임금협정서',
+    '2025년도 정규직 임금협정서',
+    'wage_agreement',
+    '2025-12-20',
+    [
+      '**제1조(기본연봉)** 정규직 기본급을 3% 인상한다.',
+      '**제2조(출산축하금)** 정규직 첫째자녀 100만원을 지급한다.',
+      '**제9조(적용시기)** 제1조를 제외하고 2026년 1월 1일부터 적용한다.',
+    ].join('\n\n'),
+  );
+  const terms = extractTreatmentTermsFromAgreement(agreement);
+  const baseTerm = terms.find((t) => t.termCategory === '기본연봉');
+  const birthTerm = terms.find((t) => t.termCategory === '출산축하금');
+  assert.equal(baseTerm?.effectiveOn, null);
+  assert.equal(birthTerm?.effectiveOn, '2026-01-01');
+
+  assert.equal(
+    extractCoreKeyTakeaway('ruling', '## 주문\n1. 이 사건 차별시정 신청을 인용한다.\n## 이유\n상세 이유'),
+    '1. 이 사건 차별시정 신청을 인용한다.',
+  );
+  assert.equal(
+    extractCoreKeyTakeaway('reference', '## 주문\n참고 문서는 추출하지 않아야 한다.'),
+    null,
+  );
+});
+
+test('Slice 1: mergeVaultDocUpdate 및 inheritConfirmedDate 단일 SSOT 날짜 보존·sha256 승계', () => {
+  const existingAutoConfirmed: VaultDocRecord = {
+    relPath: 'docs/사안/임금교섭/a.md',
+    frontmatter: {
+      id: 'doc:임금교섭:a',
+      title: '날짜 확정 문서',
+      vaultAxis: '사안',
+      sourceFolder: '임금교섭',
+      caseIds: ['case:임금교섭'],
+      topicIds: [],
+      docRole: 'official_sent',
+      issuedOn: '2026-09-10',
+      datePrecision: 'exact_day',
+      dateStatus: 'confirmed',
+      caseNumbers: [],
+      repliesTo: [],
+      citesNorms: [],
+      citesPrecedents: [],
+      extractMethod: 'paired_md',
+      reviewStatus: 'auto',
+      summary: '기존',
+      rawArtifacts: [{ path: 'a.pdf', ext: '.pdf', sha256: 'sha-a', sizeBytes: 10, mtimeIso: '2026-09-10T00:00:00Z', role: 'original' }],
+      distilledAt: '2026-09-10T00:00:00Z',
+    },
+    body: '기존 본문',
+  };
+  const incomingInferred: VaultDocRecord = {
+    ...existingAutoConfirmed,
+    frontmatter: {
+      ...existingAutoConfirmed.frontmatter,
+      issuedOn: '2026-09-01',
+      datePrecision: 'month_only',
+      dateStatus: 'inferred',
+    },
+    body: '갱신 본문',
+  };
+  const forced = mergeVaultDocUpdate(existingAutoConfirmed, incomingInferred, { force: true });
+  assert.equal(forced.action, 'write');
+  if (forced.action === 'write') {
+    assert.equal(forced.record.frontmatter.issuedOn, '2026-09-10');
+    assert.equal(forced.record.frontmatter.datePrecision, 'exact_day');
+    assert.equal(forced.record.frontmatter.dateStatus, 'confirmed');
+    assert.equal(forced.record.body, '갱신 본문');
+  }
+
+  const confirmedUndated: VaultDocRecord = {
+    ...existingAutoConfirmed,
+    frontmatter: {
+      ...existingAutoConfirmed.frontmatter,
+      id: 'doc:임금교섭:u',
+      issuedOn: null,
+      datePrecision: 'undated',
+      dateStatus: 'confirmed_undated',
+      rawArtifacts: [{ path: 'u.pdf', ext: '.pdf', sha256: 'sha-u', sizeBytes: 10, mtimeIso: '2026-09-10T00:00:00Z', role: 'original' }],
+    },
+  };
+  const dupA: VaultDocRecord = {
+    ...existingAutoConfirmed,
+    frontmatter: {
+      ...existingAutoConfirmed.frontmatter,
+      id: 'doc:임금교섭:dup-a',
+      rawArtifacts: [{ path: 'da.pdf', ext: '.pdf', sha256: 'sha-dup', sizeBytes: 10, mtimeIso: '2026-09-10T00:00:00Z', role: 'original' }],
+    },
+  };
+  const dupB: VaultDocRecord = {
+    ...existingAutoConfirmed,
+    frontmatter: {
+      ...existingAutoConfirmed.frontmatter,
+      id: 'doc:임금교섭:dup-b',
+      rawArtifacts: [{ path: 'db.pdf', ext: '.pdf', sha256: 'sha-dup', sizeBytes: 10, mtimeIso: '2026-09-10T00:00:00Z', role: 'original' }],
+    },
+  };
+  const idx = buildSha256DateIndex([existingAutoConfirmed, confirmedUndated, dupA, dupB]);
+
+  // Scenario A: doc_id match
+  const scA = inheritConfirmedDate(incomingInferred.frontmatter, idx);
+  assert.equal(scA.kind, 'inherited');
+  if (scA.kind === 'inherited') assert.equal(scA.method, 'doc_id');
+
+  // Scenario B: renamed file with identical sha256
+  const scB = inheritConfirmedDate(
+    {
+      ...incomingInferred.frontmatter,
+      id: 'doc:임금교섭:a-renamed',
+    },
+    idx,
+  );
+  assert.equal(scB.kind, 'inherited');
+  if (scB.kind === 'inherited') {
+    assert.equal(scB.method, 'raw_sha256');
+    assert.equal(scB.renamedFromRelPath, existingAutoConfirmed.relPath);
+  }
+
+  // Simultaneous edit + rename -> none
+  const scEditRename = inheritConfirmedDate(
+    {
+      ...incomingInferred.frontmatter,
+      id: 'doc:임금교섭:a-edited-renamed',
+      rawArtifacts: [{ path: 'a2.pdf', ext: '.pdf', sha256: 'sha-different', sizeBytes: 11, mtimeIso: '2026-09-11T00:00:00Z', role: 'original' }],
+    },
+    idx,
+  );
+  assert.equal(scEditRename.kind, 'none');
+
+  // Duplicate sha256 -> ambiguous_sha256
+  const scAmb = inheritConfirmedDate(
+    {
+      ...incomingInferred.frontmatter,
+      id: 'doc:임금교섭:dup-new',
+      rawArtifacts: [{ path: 'dc.pdf', ext: '.pdf', sha256: 'sha-dup', sizeBytes: 10, mtimeIso: '2026-09-10T00:00:00Z', role: 'original' }],
+    },
+    idx,
+  );
+  assert.equal(scAmb.kind, 'ambiguous_sha256');
+});
+
+test('Slice 1: extractGraphFromVaultDocs event 제거·규범 core 유지·dangling 차단·Slot 1 SUPERSEDES 2-pass 억제', () => {
+  const agr2024 = makeSyntheticAgreement(
+    'doc:임금협약:2024-12-20_정규직_임금협정서',
+    '2024년도 정규직 임금협정서',
+    'wage_agreement',
+    '2024-12-20',
+    '**제1조(기본연봉)** 정규직 기본급을 2.5% 인상한다.',
+  );
+  const agr2025 = makeSyntheticAgreement(
+    'doc:임금협약:2025-12-20_정규직_임금협정서',
+    '2025년도 정규직 임금협정서',
+    'wage_agreement',
+    '2025-12-20',
+    '**제1조(기본연봉)** 정규직 기본급을 3.0% 인상한다.',
+  );
+  const agr2026 = makeSyntheticAgreement(
+    'doc:임금협약:2026-12-20_정규직_임금협정서',
+    '2026년도 정규직 임금협정서',
+    'wage_agreement',
+    '2026-12-20',
+    '**제1조(기본연봉)** 정규직 기본급을 3.5% 인상한다.',
+  );
+  const caseDoc: VaultDocRecord = {
+    relPath: 'docs/사안/임금교섭/sent.md',
+    frontmatter: {
+      id: 'doc:임금교섭:sent-2026',
+      title: '임금교섭 요구 공문',
+      vaultAxis: '사안',
+      sourceFolder: '임금교섭',
+      caseIds: ['case:임금교섭'],
+      topicIds: [],
+      docRole: 'official_sent',
+      issuedOn: '2026-12-21',
+      datePrecision: 'exact_day',
+      dateStatus: 'confirmed',
+      caseNumbers: [],
+      repliesTo: [],
+      citesNorms: ['근로기준법 제49조'],
+      citesPrecedents: [],
+      extractMethod: 'paired_md',
+      reviewStatus: 'auto',
+      summary: '요구 공문',
+      rawArtifacts: [],
+      distilledAt: '2026-12-21T00:00:00Z',
+    },
+    body: '## 요구사항\n근로기준법 제49조에 따라 처우 개선을 요구합니다.',
+  };
+  const baseCase: CaseDossierRecord = {
+    relPath: '_cases/임금교섭.md',
+    frontmatter: {
+      id: 'case:임금교섭',
+      title: '임금교섭',
+      status: 'active',
+      forum: '노사교섭',
+      caseNumbers: [],
+      topicIds: ['wages'],
+      summary: '임금교섭 사안',
+      openedOn: '2026-10-01',
+      updatedOn: '2026-12-21',
+      actions: [],
+      suppressedEdgeIds: [],
+      manualLinks: [
+        { srcId: 'case:임금교섭', predicate: 'CONFLICTS_WITH', dstId: 'doc:임금협약:missing-node' },
+      ],
+    },
+    body: '',
+  };
+
+  const pass1 = extractGraphFromVaultDocs({
+    cases: [baseCase],
+    docs: [agr2024, agr2025, agr2026, caseDoc],
+    nowIso: '2026-12-23T00:00:00Z',
+  });
+  assert.equal(pass1.nodes.filter((n) => n.kind === 'event').length, 0);
+  assert.ok(pass1.auditSummary.danglingEdgesDropped >= 1);
+
+  const normDoc2026 = pass1.nodes.find((n) => n.nodeId === agr2026.frontmatter.id);
+  assert.equal(normDoc2026?.props.visibilityTier, 'core');
+
+  const citesNormEdge = pass1.edges.find(
+    (e) => e.srcId === caseDoc.frontmatter.id && e.predicate === 'CITES_NORM',
+  );
+  assert.ok(citesNormEdge);
+  assert.equal(citesNormEdge.props.visibilityTier, 'core');
+
+  const termNodes = pass1.nodes.filter(
+    (n) => n.kind === 'norm' && n.props.isTreatmentTerm === true && n.props.termCategory === '기본연봉' && n.props.employmentGroup === '정규직',
+  );
+  const t2024 = termNodes.find((n) => n.props.year === '2024');
+  const t2025 = termNodes.find((n) => n.props.year === '2025');
+  const t2026 = termNodes.find((n) => n.props.year === '2026');
+  assert.ok(t2024 && t2025 && t2026);
+  assert.equal(t2026.props.visibilityTier, 'core');
+  assert.equal(t2025.props.visibilityTier, 'archive');
+  assert.equal(t2024.props.visibilityTier, 'archive');
+
+  const supEdges = pass1.edges.filter((e) => e.predicate === 'SUPERSEDES');
+  const sup26to25 = supEdges.find((e) => e.srcId === t2026.nodeId && e.dstId === t2025.nodeId);
+  const sup25to24 = supEdges.find((e) => e.srcId === t2025.nodeId && e.dstId === t2024.nodeId);
+  assert.ok(sup26to25 && sup25to24);
+
+  // Pass 2 suppression: suppress 2026->2025 and verify NO 2026->2024 bridge & 2025 stays core + ambiguous
+  const caseSuppressed: CaseDossierRecord = {
+    ...baseCase,
+    frontmatter: {
+      ...baseCase.frontmatter,
+      suppressedEdgeIds: [sup26to25.edgeId],
+    },
+  };
+  const pass2 = extractGraphFromVaultDocs({
+    cases: [caseSuppressed],
+    docs: [agr2024, agr2025, agr2026, caseDoc],
+    nowIso: '2026-12-23T00:00:00Z',
+  });
+  assert.ok(!pass2.edges.some((e) => e.predicate === 'SUPERSEDES' && e.srcId === t2026.nodeId && e.dstId === t2024.nodeId));
+  const t2025After = pass2.nodes.find((n) => n.nodeId === t2025.nodeId);
+  assert.equal(t2025After?.props.visibilityTier, 'core');
+  assert.equal(t2025After?.props.derivationOverrideState, 'ambiguous');
+});
+
+test('Slice 1: inferLetterReplyLinks 31~60일 인용 요건 및 matchedSignals', () => {
+  const mkLetter = (
+    id: string,
+    role: 'official_sent' | 'official_received',
+    issuedOn: string,
+    title: string,
+    body: string,
+  ): VaultDocRecord => ({
+    relPath: `docs/사안/임금교섭/${id}.md`,
+    frontmatter: {
+      id,
+      title,
+      vaultAxis: '사안',
+      sourceFolder: '임금교섭',
+      caseIds: ['case:임금교섭'],
+      topicIds: [],
+      docRole: role,
+      submittedBy: role === 'official_sent' ? 'union' : 'employer',
+      issuedOn,
+      datePrecision: 'exact_day',
+      caseNumbers: [],
+      repliesTo: [],
+      citesNorms: [],
+      citesPrecedents: [],
+      extractMethod: 'paired_md',
+      reviewStatus: 'auto',
+      summary: title,
+      rawArtifacts: [],
+      distilledAt: '2026-12-01T00:00:00Z',
+    },
+    body,
+  });
+
+  const sent = mkLetter('doc:임금교섭:s1', 'official_sent', '2026-10-01', '우체국물류지원단 사측 임금자료 요청', '시행 물류노조 제2026-011호');
+  const recvUncited = mkLetter('doc:임금교섭:r-uncited', 'official_received', '2026-11-15', '우체국물류지원단 일반 회신', '회신합니다.');
+  const recvCited = mkLetter('doc:임금교섭:r-cited', 'official_received', '2026-11-15', '우체국물류지원단 자료 회신', '관련: 물류노조 제2026-011호(2026-10-01) 회신합니다.');
+
+  assert.equal(inferLetterReplyLinks([sent, recvUncited]).length, 0);
+  const citedLinks = inferLetterReplyLinks([sent, recvCited]);
+  assert.equal(citedLinks.length, 1);
+  assert.ok((citedLinks[0]!.matchedSignals ?? []).length >= 1);
+  assert.ok(citedLinks[0]!.matchedSignals!.some((s) => s.startsWith('citesDocNum=true')));
+});
+
+test('Slice 1: detectActionAlerts·buildCaseBriefingView·buildRebuttalMatrix·extractSubgraph·redactVaultDoc/KgNode', () => {
+  const closedCase: KgNode = {
+    nodeId: 'case:종결사안',
+    kind: 'case',
+    label: '종결사안',
+    caseId: 'case:종결사안',
+    summary: '종결됨',
+    props: { status: 'closed' },
+    origin: 'curated',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const activeCase: KgNode = {
+    nodeId: 'case:임금교섭',
+    kind: 'case',
+    label: '임금교섭',
+    caseId: 'case:임금교섭',
+    summary: '진행 중',
+    props: { status: 'active', forum: '노사교섭' },
+    origin: 'curated',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const sentMonthOnly: KgNode = {
+    nodeId: 'doc:임금교섭:month-only',
+    kind: 'document',
+    label: '월단위 발신 공문',
+    caseId: 'case:임금교섭',
+    summary: '요약',
+    props: { docRole: 'official_sent', issuedOn: '2026-11-01', datePrecision: 'month_only', visibilityTier: 'core' },
+    origin: 'frontmatter',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const sentInitialReport: KgNode = {
+    nodeId: 'doc:임금교섭:최초신고서',
+    kind: 'document',
+    label: '최초신고서 제출',
+    caseId: 'case:임금교섭',
+    summary: '신고서',
+    props: { docRole: 'official_sent', issuedOn: '2026-11-02', datePrecision: 'exact_day', visibilityTier: 'core' },
+    origin: 'frontmatter',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const sentClosed: KgNode = {
+    nodeId: 'doc:종결사안:s1',
+    kind: 'document',
+    label: '종결사안 발신 공문',
+    caseId: 'case:종결사안',
+    summary: '요약',
+    props: { docRole: 'official_sent', issuedOn: '2026-11-02', datePrecision: 'exact_day', visibilityTier: 'core' },
+    origin: 'frontmatter',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const rulingNode: KgNode = {
+    nodeId: 'doc:임금교섭:ruling-1',
+    kind: 'document',
+    label: '판정서',
+    caseId: 'case:임금교섭',
+    summary: '판정',
+    props: { docRole: 'ruling', issuedOn: '2026-11-20', datePrecision: 'exact_day', visibilityTier: 'core', keyTakeaway: '인용' },
+    origin: 'frontmatter',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const sentBeforeRuling: KgNode = {
+    nodeId: 'doc:임금교섭:before-ruling',
+    kind: 'document',
+    label: '판정 이전 공문',
+    caseId: 'case:임금교섭',
+    summary: '요약',
+    props: { docRole: 'official_sent', issuedOn: '2026-11-10', datePrecision: 'exact_day', visibilityTier: 'core' },
+    origin: 'frontmatter',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const sentPending: KgNode = {
+    nodeId: 'doc:임금교섭:pending',
+    kind: 'document',
+    label: '판정 이후 미회신 공문',
+    caseId: 'case:임금교섭',
+    summary: '요약',
+    props: { docRole: 'official_sent', issuedOn: '2026-12-01', datePrecision: 'exact_day', visibilityTier: 'core' },
+    origin: 'frontmatter',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const claimNode: KgNode = {
+    nodeId: 'claim:1',
+    kind: 'claim',
+    label: '상대방 주장',
+    caseId: 'case:임금교섭',
+    summary: '주장 내용',
+    props: { visibilityTier: 'core' },
+    origin: 'structured_table',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const rebutNode: KgNode = {
+    nodeId: 'claim:2',
+    kind: 'claim',
+    label: '노조 반박',
+    caseId: 'case:임금교섭',
+    summary: '반박 내용',
+    props: { keyFigures: ['3%'], visibilityTier: 'core' },
+    origin: 'structured_table',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const exNode: KgNode = {
+    nodeId: 'ex:1',
+    kind: 'evidence',
+    label: '노 제1호증',
+    caseId: 'case:임금교섭',
+    summary: '증거',
+    props: { exhibitNo: '노 제1호증', visibilityTier: 'archive' },
+    origin: 'frontmatter',
+    updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const allNodes = [closedCase, activeCase, sentMonthOnly, sentInitialReport, sentClosed, rulingNode, sentBeforeRuling, sentPending, claimNode, rebutNode, exNode];
+  const allEdges: KgEdge[] = [
+    { edgeId: 'e1', srcId: sentPending.nodeId, predicate: 'BELONGS_TO_CASE', dstId: activeCase.nodeId, polarity: 'neutral', weight: 1, origin: 'frontmatter', chunkId: null, evidenceQuote: '', props: { visibilityTier: 'core' } },
+    { edgeId: 'e2', srcId: rebutNode.nodeId, predicate: 'REBUTS', dstId: claimNode.nodeId, polarity: 'rebutting', weight: 1, origin: 'structured_table', chunkId: null, evidenceQuote: '', props: { visibilityTier: 'core' } },
+    { edgeId: 'e3', srcId: rebutNode.nodeId, predicate: 'SUPPORTED_BY', dstId: exNode.nodeId, polarity: 'supporting', weight: 1, origin: 'structured_table', chunkId: null, evidenceQuote: '', props: { visibilityTier: 'archive' } },
+    { edgeId: 'e4', srcId: activeCase.nodeId, predicate: 'BELONGS_TO_CASE', dstId: activeCase.nodeId, polarity: 'neutral', weight: 1, origin: 'curated', chunkId: null, evidenceQuote: '', props: { visibilityTier: 'core' } },
+    { edgeId: 'e5', srcId: claimNode.nodeId, predicate: 'BELONGS_TO_CASE', dstId: activeCase.nodeId, polarity: 'neutral', weight: 1, origin: 'structured_table', chunkId: null, evidenceQuote: '', props: { visibilityTier: 'core' } },
+  ];
+
+  const alerts = detectActionAlerts(allNodes, allEdges, '2026-12-20');
+  assert.deepEqual(alerts.unansweredLetters.map((u) => u.docId), [sentPending.nodeId]);
+  assert.deepEqual(alerts.monthOnlyPendingLetters?.map((m) => m.docId), [sentMonthOnly.nodeId]);
+
+  const rebuttals = buildRebuttalMatrix(allNodes, allEdges, 'case:임금교섭');
+  assert.equal(rebuttals.length, 1);
+  assert.equal(rebuttals[0]!.linkedExhibits[0]?.nodeId, 'ex:1');
+
+  const coreSub = extractSubgraph(allNodes, allEdges, [activeCase.nodeId], 2, { tiers: ['core'] });
+  assert.ok(coreSub.nodes.some((n) => n.nodeId === sentPending.nodeId));
+  assert.ok(!coreSub.nodes.some((n) => n.nodeId === exNode.nodeId));
+
+  const briefing = buildCaseBriefingView({ caseNode: activeCase, nodes: allNodes, edges: allEdges, rebuttals, alerts });
+  assert.equal(briefing.pastMilestones.length, 1);
+  assert.ok(briefing.nowSectionBlocks.some((b) => b.kind === 'rebuttals'));
+  assert.ok(briefing.nextItems.some((i) => i.kind === 'unanswered_letter'));
+
+  // PII redaction for VaultDoc and KgNode using synthetic names
+  const bundle = {
+    members: [{ id: 'M-9001', name: '홍길동', phone: '010-1234-5678', email: 'hong@example.test', unitId: 'u1', status: 'active' }],
+    externals: [{ id: 'E-9001', name: '김철수', phone: '', email: '', org: '테스트', role: '참고인' }],
+    aliases: [],
+  } as unknown as Parameters<typeof redactVaultDoc>[1];
+  const rawDoc: VaultDocRecord = {
+    relPath: 'docs/사안/임금교섭/pii.md',
+    frontmatter: {
+      id: 'doc:임금교섭:pii',
+      title: '홍길동 관련 공문',
+      vaultAxis: '사안',
+      sourceFolder: '임금교섭',
+      caseIds: ['case:임금교섭'],
+      topicIds: [],
+      docRole: 'official_sent',
+      sender: '홍길동',
+      receiver: '김철수',
+      issuedOn: '2026-12-01',
+      datePrecision: 'exact_day',
+      dateCandidates: [{ date: '2026-12-01', precision: 'exact_day', source: 'body_heading', snippet: '담당 홍길동 010-1234-5678' }],
+      caseNumbers: [],
+      repliesTo: [],
+      citesNorms: [],
+      citesPrecedents: [],
+      extractMethod: 'paired_md',
+      reviewStatus: 'auto',
+      summary: '김철수 회신 요망',
+      rawArtifacts: [],
+      distilledAt: '2026-12-01T00:00:00Z',
+    },
+    body: '연락처 010-1234-5678 홍길동 김철수',
+  };
+  const redDoc = redactVaultDoc(rawDoc, bundle);
+  const redDocJson = JSON.stringify(redDoc);
+  assert.ok(!redDocJson.includes('홍길동'));
+  assert.ok(!redDocJson.includes('김철수'));
+  assert.ok(!redDocJson.includes('010-1234-5678'));
+
+  const redNode = redactKgNode(
+    {
+      ...sentPending,
+      label: '홍길동 공문',
+      summary: '김철수 수신',
+      props: {
+        ...sentPending.props,
+        keyTakeaway: '홍길동 요구',
+        derivationTrace: {
+          ruleId: 'r1',
+          origin: 'frontmatter',
+          matchedSignals: ['담당 김철수 010-1234-5678'],
+          inputIds: [],
+          overrideState: 'auto',
+        },
+      },
+    },
+    bundle,
+  );
+  const redNodeJson = JSON.stringify(redNode);
+  assert.ok(!redNodeJson.includes('홍길동'));
+  assert.ok(!redNodeJson.includes('김철수'));
+  assert.ok(!redNodeJson.includes('010-1234-5678'));
+});
+
+test('Slice 1: 4모드 renderDecisionBrief·evaluateGraphSemanticAudit·resolveAllCaseSpecs·buildActionNodeProps·HTTP HMAC', async () => {
+  const caseNode: KgNode = {
+    nodeId: 'case:임금교섭',
+    kind: 'case',
+    label: '임금교섭',
+    caseId: 'case:임금교섭',
+    summary: '임금교섭 요약',
+    props: { status: 'active', forum: '노사교섭', caseNumbers: ['중앙2026차별20'] },
+    origin: 'curated',
+    updatedAt: '2026-12-20T00:00:00Z',
+  };
+  const claimNode: KgNode = { nodeId: 'c1', kind: 'claim', label: '사측', caseId: 'case:임금교섭', summary: '사측 주장', props: {}, origin: 'structured_table', updatedAt: '2026-12-20T00:00:00Z' };
+  const rebutNode: KgNode = { nodeId: 'c2', kind: 'claim', label: '노조', caseId: 'case:임금교섭', summary: '노조 반박', props: { keyFigures: ['100만원'] }, origin: 'structured_table', updatedAt: '2026-12-20T00:00:00Z' };
+  const baseBriefData: BriefInputData = {
+    caseNode,
+    rebuttals: [{ employerClaim: claimNode, unionRebuttal: rebutNode, sourceRef: '이유서', keyFigures: ['100만원'], linkedExhibits: [], sourceDocId: 'doc:1' }],
+    precedents: [],
+    norms: [],
+    exhibits: [],
+    councilItems: [],
+    recentDocs: [],
+    portalDocs: [],
+    financeTxs: [],
+    alerts: {
+      todayIso: '2026-12-20',
+      unansweredLetters: [
+        {
+          docId: 'doc:임금교섭:s-wait',
+          title: '자료제출 요청 공문',
+          caseId: 'case:임금교섭',
+          issuedOn: '2026-12-01',
+          elapsedDays: 19,
+          severity: 'overdue',
+        },
+      ],
+      actions: [],
+    },
+    treatmentMatrix: {
+      categories: ['기본연봉'],
+      years: ['2026'],
+      groups: ['정규직'],
+      cells: [{ termCategory: '기본연봉', year: '2026', employmentGroup: '정규직', excerpt: '3% 인상', figures: ['3%'], docId: 'doc:1', issuedOn: '2026-12-20' }],
+    },
+  };
+
+  const bNeg = renderDecisionBrief(baseBriefData, { mode: 'negotiation', redactPii: true, generatedOn: '2026-12-20' });
+  const bLet = renderDecisionBrief(baseBriefData, { mode: 'letter', redactPii: true, generatedOn: '2026-12-20' });
+  const bHear = renderDecisionBrief(baseBriefData, { mode: 'hearing', redactPii: true, generatedOn: '2026-12-20' });
+  const bOp = renderDecisionBrief(baseBriefData, { mode: 'op_committee', redactPii: true, generatedOn: '2026-12-20' });
+  assert.ok(bNeg.markdown.includes('현행 고용형태별 처우 기준'));
+  assert.ok(bLet.markdown.includes('발신·회신 체인'));
+  assert.ok(bHear.markdown.includes('주장·반박 대조표'));
+  assert.ok(bOp.markdown.includes('운영위원회 의결 요건'));
+  for (const b of [bNeg, bLet, bHear, bOp]) {
+    assert.ok(!b.markdown.includes('OP_COMMITTEE'));
+    assert.ok(!b.html.includes('tbl-line'));
+  }
+  assert.ok(bHear.html.includes('<table>'));
+  assert.ok(bNeg.html.includes('<table>'));
+
+  // Semantic audit: cycle detection fatal
+  const nA: KgNode = { nodeId: 'n:a', kind: 'norm', label: 'A', caseId: null, summary: '', props: {}, origin: 'header_meta', updatedAt: '2026-12-20T00:00:00Z' };
+  const nB: KgNode = { nodeId: 'n:b', kind: 'norm', label: 'B', caseId: null, summary: '', props: {}, origin: 'header_meta', updatedAt: '2026-12-20T00:00:00Z' };
+  const cleanAudit = evaluateGraphSemanticAudit({
+    nodes: [nA, nB],
+    edges: [{ edgeId: 's1', srcId: 'n:a', predicate: 'SUPERSEDES', dstId: 'n:b', polarity: 'neutral', weight: 1, origin: 'header_meta', chunkId: null, evidenceQuote: '', props: {} }],
+    docs: [],
+    cases: [],
+  });
+  assert.equal(cleanAudit.hasFatalViolations, false);
+  const cycleAudit = evaluateGraphSemanticAudit({
+    nodes: [nA, nB],
+    edges: [
+      { edgeId: 's1', srcId: 'n:a', predicate: 'SUPERSEDES', dstId: 'n:b', polarity: 'neutral', weight: 1, origin: 'header_meta', chunkId: null, evidenceQuote: '', props: {} },
+      { edgeId: 's2', srcId: 'n:b', predicate: 'SUPERSEDES', dstId: 'n:a', polarity: 'neutral', weight: 1, origin: 'header_meta', chunkId: null, evidenceQuote: '', props: {} },
+    ],
+    docs: [],
+    cases: [],
+  });
+  assert.equal(cycleAudit.supersedesCycles >= 1, true);
+  assert.equal(cycleAudit.hasFatalViolations, true);
+
+  // resolveAllCaseSpecs: custom 2027 case + undefined fallback preserving explicit []
+  const specs = resolveAllCaseSpecs([
+    {
+      id: 'case:임금교섭',
+      title: '임금교섭',
+      status: 'active',
+      forum: '노사교섭',
+      caseNumbers: [],
+      topicIds: ['wages'],
+      summary: '요약',
+      openedOn: '2026-10-01',
+      updatedOn: '2026-12-01',
+      actions: [],
+      suppressedEdgeIds: [],
+      manualLinks: [],
+      keywords: [], // explicit empty must NOT fall back
+    },
+    {
+      id: 'case:2027신규사안',
+      title: '2027 신규사안',
+      status: 'preparing',
+      forum: '노사교섭',
+      caseNumbers: [],
+      topicIds: ['wages'],
+      summary: '신규',
+      openedOn: '2027-01-01',
+      updatedOn: '2027-01-01',
+      actions: [],
+      suppressedEdgeIds: [],
+      manualLinks: [],
+      keywords: ['신규키워드2027'],
+      defaultAgendaYear: '2028',
+    },
+  ]);
+  assert.deepEqual(specs[0]!.keywords, []);
+  assert.equal(specs[0]!.defaultAgendaYear, '2027');
+  assert.equal(specs[1]!.slug, '2027신규사안');
+  assert.equal(specs[1]!.defaultAgendaYear, '2028');
+
+  // buildActionNodeProps preserves updatedAt
+  const actProps = buildActionNodeProps({
+    actionId: 'act:1',
+    title: '테스트',
+    status: 'in_progress',
+    clockKind: 'reply_wait',
+    dueDate: '2026-12-30',
+    note: '메모',
+    updatedAt: '2026-12-23T12:00:00Z',
+  });
+  assert.equal(actProps.updatedAt, '2026-12-23T12:00:00Z');
+
+  // signTimestampedHttpSyncRequest binds method + pathname
+  const ts = String(Date.now());
+  const sig = await signTimestampedHttpSyncRequest('test-secret', ts, 'post', '/api/sync/push', '{"ok":true}');
+  assert.equal(
+    await verifyTimestampedHttpSyncRequest('test-secret', ts, 'POST', '/api/sync/push', '{"ok":true}', sig, Number(ts)),
+    true,
+  );
+  assert.equal(
+    await verifyTimestampedHttpSyncRequest('test-secret', ts, 'PUT', '/api/sync/push', '{"ok":true}', sig, Number(ts)),
+    false,
+  );
+  assert.equal(
+    await verifyTimestampedHttpSyncRequest('test-secret', ts, 'POST', '/api/sync/other', '{"ok":true}', sig, Number(ts)),
+    false,
+  );
 });
