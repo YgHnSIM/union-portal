@@ -11,15 +11,36 @@ import {
   parseDecisionMarkdown,
   serializeDecisionMarkdown,
 } from '../domain/decision-distill.js';
-import type {
-  CaseDossierFrontmatter,
-  CaseDossierRecord,
-  DecisionActionItem,
-  IngestManifest,
-  VaultDocRecord,
-  WorkDocFrontmatter,
+import {
+  VALID_ACTION_STATUSES,
+  validateWorkDocFrontmatter,
+  type ActionStatus,
+  type CaseDossierFrontmatter,
+  type CaseDossierRecord,
+  type DecisionActionItem,
+  type IngestManifest,
+  type VaultDocRecord,
+  type WorkDocFrontmatter,
 } from '../domain/decision-ontology.js';
 import type { WorkMdVault } from './decision-repositories.js';
+
+const WRITE_RETRY_DELAYS_MS = [50, 100, 200] as const;
+
+async function writeFileWithRetry(absPath: string, content: string): Promise<void> {
+  await fs.mkdir(path.dirname(absPath), { recursive: true });
+  for (let attempt = 0; attempt <= WRITE_RETRY_DELAYS_MS.length; attempt += 1) {
+    try {
+      await fs.writeFile(absPath, content, 'utf8');
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const canRetry =
+        (code === 'EPERM' || code === 'EBUSY') && attempt < WRITE_RETRY_DELAYS_MS.length;
+      if (!canRetry) throw err;
+      await new Promise<void>((resolve) => setTimeout(resolve, WRITE_RETRY_DELAYS_MS[attempt]!));
+    }
+  }
+}
 
 function assertSafeRelPath(rootDir: string, relPosix: string): string {
   const norm = relPosix.replace(/\\/g, '/').replace(/^\/+/, '');
@@ -99,11 +120,9 @@ export class LocalWorkMdVault implements WorkMdVault {
 
   async saveCase(record: CaseDossierRecord): Promise<void> {
     const abs = assertSafeRelPath(this.rootDir, record.relPath);
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(
+    await writeFileWithRetry(
       abs,
       serializeDecisionMarkdown(record.frontmatter, record.body),
-      'utf8',
     );
   }
 
@@ -132,6 +151,42 @@ export class LocalWorkMdVault implements WorkMdVault {
     return updated;
   }
 
+  async patchCaseActionStatus(
+    caseId: string,
+    actionId: string,
+    status: ActionStatus,
+    updatedAt: string,
+  ): Promise<CaseDossierRecord> {
+    if (!VALID_ACTION_STATUSES.has(status)) {
+      throw new Error(`유효하지 않은 후속조치 상태입니다: ${status}`);
+    }
+    const existing = await this.readCase(caseId);
+    if (!existing) {
+      throw new Error(`사안 마스터 문서를 찾을 수 없습니다: ${caseId}`);
+    }
+    const idx = existing.frontmatter.actions.findIndex((a) => a.actionId === actionId);
+    if (idx < 0) {
+      throw new Error(`후속조치를 찾을 수 없습니다: ${actionId}`);
+    }
+    const nextActions = [...existing.frontmatter.actions];
+    const current = nextActions[idx]!;
+    nextActions[idx] = {
+      ...current,
+      status,
+      updatedAt,
+    };
+    const updated: CaseDossierRecord = {
+      ...existing,
+      frontmatter: {
+        ...existing.frontmatter,
+        updatedOn: updatedAt.slice(0, 10),
+        actions: nextActions,
+      },
+    };
+    await this.saveCase(updated);
+    return updated;
+  }
+
   async addSuppressedEdge(
     caseId: string,
     edgeId: string,
@@ -142,6 +197,28 @@ export class LocalWorkMdVault implements WorkMdVault {
     }
     const suppressed = new Set(existing.frontmatter.suppressedEdgeIds);
     suppressed.add(edgeId);
+    const updated: CaseDossierRecord = {
+      ...existing,
+      frontmatter: {
+        ...existing.frontmatter,
+        updatedOn: new Date().toISOString().slice(0, 10),
+        suppressedEdgeIds: [...suppressed].sort(),
+      },
+    };
+    await this.saveCase(updated);
+    return updated;
+  }
+
+  async removeSuppressedEdge(
+    caseId: string,
+    edgeId: string,
+  ): Promise<CaseDossierRecord> {
+    const existing = await this.readCase(caseId);
+    if (!existing) {
+      throw new Error(`사안 마스터 문서를 찾을 수 없습니다: ${caseId}`);
+    }
+    const suppressed = new Set(existing.frontmatter.suppressedEdgeIds);
+    suppressed.delete(edgeId);
     const updated: CaseDossierRecord = {
       ...existing,
       frontmatter: {
@@ -189,31 +266,55 @@ export class LocalWorkMdVault implements WorkMdVault {
   ): Promise<'written' | 'skipped_curated'> {
     const abs = assertSafeRelPath(this.rootDir, record.relPath);
     let existing: VaultDocRecord | null = null;
-    if (!options?.force) {
-      try {
-        const existingRaw = await fs.readFile(abs, 'utf8');
-        const parsed = parseDecisionMarkdown<WorkDocFrontmatter>(existingRaw, record.relPath);
-        existing = {
-          relPath: record.relPath,
-          frontmatter: parsed.frontmatter,
-          body: parsed.body,
-        };
-      } catch {
-        // Not present yet or unparseable -> overwrite safely
-        existing = null;
-      }
+    try {
+      const existingRaw = await fs.readFile(abs, 'utf8');
+      const parsed = parseDecisionMarkdown<WorkDocFrontmatter>(existingRaw, record.relPath);
+      existing = {
+        relPath: record.relPath,
+        frontmatter: parsed.frontmatter,
+        body: parsed.body,
+      };
+    } catch {
+      // Not present yet or unparseable -> overwrite safely
+      existing = null;
     }
     const decision = mergeVaultDocUpdate(existing, record, options);
     if (decision.action === 'skip_curated') {
       return 'skipped_curated';
     }
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(
+    await writeFileWithRetry(
       abs,
       serializeDecisionMarkdown(decision.record.frontmatter, decision.record.body),
-      'utf8',
     );
     return 'written';
+  }
+
+  async updateDocFrontmatterByRelPath(
+    relPath: string,
+    updater: (frontmatter: WorkDocFrontmatter) => WorkDocFrontmatter,
+  ): Promise<VaultDocRecord> {
+    const abs = assertSafeRelPath(this.rootDir, relPath);
+    let raw: string;
+    try {
+      raw = await fs.readFile(abs, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw new Error(`문서를 찾을 수 없습니다: ${relPath}`);
+      }
+      throw err;
+    }
+    const parsed = parseDecisionMarkdown<WorkDocFrontmatter>(raw, relPath);
+    const nextFm = updater(parsed.frontmatter);
+    const validation = validateWorkDocFrontmatter(nextFm);
+    if (!validation.valid) {
+      throw new Error(`유효하지 않은 문서 메타데이터(${relPath}): ${validation.errors.join('; ')}`);
+    }
+    await writeFileWithRetry(abs, serializeDecisionMarkdown(nextFm, parsed.body));
+    return {
+      relPath,
+      frontmatter: nextFm,
+      body: parsed.body,
+    };
   }
 
   async readManifest(): Promise<IngestManifest | null> {
@@ -229,7 +330,6 @@ export class LocalWorkMdVault implements WorkMdVault {
 
   async writeManifest(manifest: IngestManifest): Promise<void> {
     const abs = path.join(this.rootDir, '_index', 'ingest-manifest.json');
-    await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    await writeFileWithRetry(abs, JSON.stringify(manifest, null, 2) + '\n');
   }
 }

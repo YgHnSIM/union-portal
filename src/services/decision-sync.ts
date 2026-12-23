@@ -91,6 +91,9 @@ export async function syncDecisionGraph(options: {
     chunksCount: graph.chunks.length,
     portalLinked,
     financeLinked,
+    undatedDocsCount: graph.auditSummary.undatedDocsCount,
+    archiveEdgesCount: graph.auditSummary.archiveEdgesCount,
+    conflictsCount: graph.auditSummary.conflictsCount,
   };
 
   await options.decisionRepos.replaceGraph({

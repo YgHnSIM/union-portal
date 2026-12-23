@@ -17,7 +17,12 @@ import type {
   KgChunkSearchHit,
   KgSyncRunStats,
 } from '../decision-repositories.js';
-import { buildSafeFtsQuery, rowToKgEdge, rowToKgNode } from '../decision-sql.js';
+import {
+  buildSafeFtsQuery,
+  rowToKgEdge,
+  rowToKgNode,
+  rowToKgSyncRunStats,
+} from '../decision-sql.js';
 import { migrateSqlite } from './migrate.js';
 
 export { buildSafeFtsQuery };
@@ -99,8 +104,10 @@ export class SqliteDecisionRepositories implements DecisionRepositories {
       }
 
       await tx.execute({
-        sql: `INSERT INTO kg_sync_runs (synced_at, docs_count, cases_count, nodes_count, edges_count, chunks_count, portal_linked, finance_linked)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        sql: `INSERT INTO kg_sync_runs (
+                synced_at, docs_count, cases_count, nodes_count, edges_count, chunks_count,
+                portal_linked, finance_linked, undated_docs_count, archive_edges_count, conflicts_count
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         args: [
           params.stats.syncedAt,
           params.stats.docsCount,
@@ -110,6 +117,9 @@ export class SqliteDecisionRepositories implements DecisionRepositories {
           params.stats.chunksCount,
           params.stats.portalLinked,
           params.stats.financeLinked,
+          params.stats.undatedDocsCount ?? 0,
+          params.stats.archiveEdgesCount ?? 0,
+          params.stats.conflictsCount ?? 0,
         ],
       });
 
@@ -287,16 +297,7 @@ export class SqliteDecisionRepositories implements DecisionRepositories {
     );
     const row = res.rows[0];
     if (!row) return null;
-    return {
-      syncedAt: String(row.synced_at),
-      docsCount: Number(row.docs_count),
-      casesCount: Number(row.cases_count),
-      nodesCount: Number(row.nodes_count),
-      edgesCount: Number(row.edges_count),
-      chunksCount: Number(row.chunks_count),
-      portalLinked: Number(row.portal_linked),
-      financeLinked: Number(row.finance_linked),
-    };
+    return rowToKgSyncRunStats(row as unknown as Record<string, unknown>);
   }
 }
 

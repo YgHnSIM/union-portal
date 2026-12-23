@@ -3,6 +3,7 @@
  * Zero SQLite/libsql/drizzle imports (ADR-0001 / ADR-0005).
  */
 import type {
+  ActionStatus,
   CaseDossierRecord,
   DecisionActionItem,
   ExtractMethod,
@@ -13,6 +14,7 @@ import type {
   KgNodeKind,
   RawFileDescriptor,
   VaultDocRecord,
+  WorkDocFrontmatter,
 } from '../domain/decision-ontology.js';
 
 export interface ExtractedRawContent {
@@ -36,11 +38,22 @@ export interface WorkMdVault {
   writeCaseIfMissing(record: CaseDossierRecord): Promise<boolean>;
   saveCase(record: CaseDossierRecord): Promise<void>;
   upsertCaseAction(caseId: string, action: DecisionActionItem): Promise<CaseDossierRecord>;
+  patchCaseActionStatus(
+    caseId: string,
+    actionId: string,
+    status: ActionStatus,
+    updatedAt: string,
+  ): Promise<CaseDossierRecord>;
   addSuppressedEdge(caseId: string, edgeId: string): Promise<CaseDossierRecord>;
+  removeSuppressedEdge(caseId: string, edgeId: string): Promise<CaseDossierRecord>;
   listDocs(): Promise<VaultDocRecord[]>;
   readDocByRelPath(relPath: string): Promise<VaultDocRecord | null>;
   readDocById(docId: string): Promise<VaultDocRecord | null>;
   writeDoc(record: VaultDocRecord, options?: { force?: boolean }): Promise<'written' | 'skipped_curated'>;
+  updateDocFrontmatterByRelPath(
+    relPath: string,
+    updater: (frontmatter: WorkDocFrontmatter) => WorkDocFrontmatter,
+  ): Promise<VaultDocRecord>;
   readManifest(): Promise<IngestManifest | null>;
   writeManifest(manifest: IngestManifest): Promise<void>;
 }
@@ -64,6 +77,9 @@ export interface KgSyncRunStats {
   chunksCount: number;
   portalLinked: number;
   financeLinked: number;
+  undatedDocsCount?: number;
+  archiveEdgesCount?: number;
+  conflictsCount?: number;
 }
 
 export interface DecisionRepositories {
