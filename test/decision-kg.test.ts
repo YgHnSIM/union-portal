@@ -734,6 +734,7 @@ test('클라우드 UI 모드 렌더링 및 HMAC 청크 푸시 프로토콜을 �
 
     const calledEndpoints: string[] = [];
     const secret = 'test-secret-key';
+    const capturedHashes: Record<string, string> = {};
     const mockFetch: typeof fetch = async (input, init) => {
       const url = new URL(String(input));
       calledEndpoints.push(url.pathname);
@@ -741,14 +742,47 @@ test('클라우드 UI 모드 렌더링 및 HMAC 청크 푸시 프로토콜을 �
       const ts = headers.get('X-Decision-Sync-Timestamp') ?? '';
       const sig = headers.get('X-Decision-Sync-Signature') ?? '';
       const rawBody = String(init?.body ?? '');
-      assert.equal(sig, await signDecisionSyncPayload(secret, ts, rawBody));
+      assert.equal(
+        await verifyTimestampedHttpSyncRequest(secret, ts, 'POST', url.pathname, rawBody, sig, Number(ts)),
+        true,
+        `METHOD+PATH HMAC must verify for ${url.pathname}`,
+      );
+      if (url.pathname === '/api/sync/begin') {
+        return new Response(
+          JSON.stringify({ ok: true, schemaVersion: 2, existingDocHashes: {}, prevRedactedMode: null }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/api/sync/docs') {
+        const parsed = JSON.parse(rawBody) as { docs: Array<{ doc: VaultDocRecord; contentSha256: string }> };
+        for (const item of parsed.docs) capturedHashes[item.doc.frontmatter.id] = item.contentSha256;
+      }
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });
     };
 
+    const pushStatePath = path.join(tmp, 'data', 'local', 'cloud-push-state.json');
+
+    // dryRun performs zero network calls and zero push-state writes
+    const dryRes = await pushDecisionToCloud({
+      projectRoot: tmp,
+      decisionRepos: decConn.repos,
+      mdVault,
+      opCommitteeQuorum: { votingCount: 9, observerCount: 2, quorumRequired: 5 },
+      baseUrl: 'https://example.pages.dev',
+      secret,
+      dryRun: true,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(dryRes.dryRun, true);
+    assert.equal(calledEndpoints.length, 0);
+    await assert.rejects(() => fs.access(pushStatePath));
+
+    // 1st live push: docs BEFORE chunks, writes cloud-push-state.json
     const res = await pushDecisionToCloud({
+      projectRoot: tmp,
       decisionRepos: decConn.repos,
       mdVault,
       opCommitteeQuorum: { votingCount: 9, observerCount: 2, quorumRequired: 5 },
@@ -758,15 +792,147 @@ test('클라우드 UI 모드 렌더링 및 HMAC 청크 푸시 프로토콜을 �
     });
     assert.deepEqual(calledEndpoints, [
       '/api/sync/begin',
-      '/api/sync/nodes',
-      '/api/sync/chunks',
       '/api/sync/docs',
+      '/api/sync/chunks',
+      '/api/sync/nodes',
       '/api/sync/commit',
     ]);
     assert.equal(res.nodesCount, 1);
     assert.equal(res.chunksCount, 1);
     assert.equal(res.docsCount, 1);
+    assert.equal(res.changedDocsCount, 1);
+    assert.equal(res.skippedUnchangedDocsCount, 0);
     assert.equal(res.requestsSent, 5);
+    const savedState = JSON.parse(await fs.readFile(pushStatePath, 'utf8')) as { lastPushedSyncRunId: string };
+    assert.equal(savedState.lastPushedSyncRunId, res.syncToken);
+
+    // 2nd push with matching existingDocHashes skips /docs & /chunks
+    const secondEndpoints: string[] = [];
+    const res2 = await pushDecisionToCloud({
+      projectRoot: tmp,
+      decisionRepos: decConn.repos,
+      mdVault,
+      opCommitteeQuorum: null,
+      baseUrl: 'https://example.pages.dev',
+      secret,
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        secondEndpoints.push(url.pathname);
+        if (url.pathname === '/api/sync/begin') {
+          return new Response(
+            JSON.stringify({ ok: true, schemaVersion: 2, existingDocHashes: capturedHashes, prevRedactedMode: false }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    assert.deepEqual(secondEndpoints, ['/api/sync/begin', '/api/sync/nodes', '/api/sync/commit']);
+    assert.equal(res2.changedDocsCount, 0);
+    assert.equal(res2.skippedUnchangedDocsCount, 1);
+
+    // Redact mode flip (false -> true) forces resend and scrubs synthetic PII
+    const piiDoc: VaultDocRecord = {
+      ...sampleDoc,
+      frontmatter: {
+        ...sampleDoc.frontmatter,
+        id: 'doc:임금협약:2025-12-31_샘플',
+        title: '홍길동 임금협정서',
+        sender: '홍길동',
+      },
+      body: '연락처 010-1234-5678 홍길동',
+    };
+    await mdVault.writeDoc(piiDoc, { force: true });
+    let resentDocsBody = '';
+    const resFlip = await pushDecisionToCloud({
+      projectRoot: tmp,
+      decisionRepos: decConn.repos,
+      mdVault,
+      opCommitteeQuorum: null,
+      baseUrl: 'https://example.pages.dev',
+      secret,
+      redactPii: true,
+      directoryBundle: {
+        people: [{ personId: 'M-9001', kind: 'member', name: '홍길동', phone: '010-1234-5678', email: '', status: 'active', note: '' }],
+        aliases: [],
+        privacy: { forbiddenNames: ['홍길동'], targetMask: {}, exactNoteReplacements: {} },
+      },
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/api/sync/begin') {
+          return new Response(
+            JSON.stringify({ ok: true, schemaVersion: 2, existingDocHashes: capturedHashes, prevRedactedMode: false }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.pathname === '/api/sync/docs') resentDocsBody = String(init?.body ?? '');
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    assert.equal(resFlip.changedDocsCount, 1);
+    assert.ok(!resentDocsBody.includes('홍길동'));
+    assert.ok(!resentDocsBody.includes('010-1234-5678'));
+
+    // 409 Conflict aborts immediately (1 request)
+    let conflictCalls = 0;
+    await assert.rejects(
+      () =>
+        pushDecisionToCloud({
+          decisionRepos: decConn.repos,
+          mdVault,
+          opCommitteeQuorum: null,
+          baseUrl: 'https://example.pages.dev',
+          secret,
+          fetchImpl: async () => {
+            conflictCalls += 1;
+            return new Response(JSON.stringify({ error: 'schema mismatch' }), {
+              status: 409,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          },
+        }),
+      /409/,
+    );
+    assert.equal(conflictCalls, 1);
+
+    // Transient 502 retries and succeeds
+    let beginAttempts = 0;
+    const resRetry = await pushDecisionToCloud({
+      decisionRepos: decConn.repos,
+      mdVault,
+      opCommitteeQuorum: null,
+      baseUrl: 'https://example.pages.dev',
+      secret,
+      retryDelayMs: 1,
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/api/sync/begin') {
+          beginAttempts += 1;
+          if (beginAttempts === 1) {
+            return new Response(JSON.stringify({ error: 'bad gateway' }), {
+              status: 502,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return new Response(
+            JSON.stringify({ ok: true, schemaVersion: 2, existingDocHashes: capturedHashes, prevRedactedMode: false }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    assert.equal(beginAttempts, 2);
+    assert.ok(resRetry.requestsSent >= 4);
   } finally {
     decConn.close();
     await fs.rm(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });

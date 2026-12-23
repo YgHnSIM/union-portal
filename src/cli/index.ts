@@ -372,6 +372,7 @@ async function main(): Promise<void> {
             ? await readOnlyUnion.people.getDirectoryBundle()
             : null;
         const result = await pushDecisionToCloud({
+          projectRoot: ROOT,
           decisionRepos: decConn.repos,
           mdVault,
           opCommitteeQuorum,
@@ -382,7 +383,7 @@ async function main(): Promise<void> {
           dryRun,
         });
         console.log(
-          `${result.dryRun ? '[DRY-RUN] ' : ''}클라우드 동기화 완료 (${result.target}): nodes=${result.nodesCount}, edges=${result.edgesCount}, chunks=${result.chunksCount}, docs=${result.docsCount}, requests=${result.requestsSent}, redacted=${result.redacted}`,
+          `${result.dryRun ? '[DRY-RUN] ' : ''}클라우드 동기화 완료 (${result.target}): nodes=${result.nodesCount}, edges=${result.edgesCount}, chunks=${result.chunksCount}, docs=${result.docsCount}, changedDocs=${result.changedDocsCount}, skippedDocs=${result.skippedUnchangedDocsCount}, deletedDocs=${result.deletedDocsCount}, requests=${result.requestsSent}, redacted=${result.redacted}`,
         );
         return;
       }

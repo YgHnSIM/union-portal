@@ -52,7 +52,7 @@ export function decisionJsonResponse(
 }
 
 export interface HandleWorkbenchRequestOptions {
-  mode?: 'local' | 'cloud';
+  mode: 'local' | 'cloud';
   now?: Date;
   onBriefGenerated?: (
     brief: RenderedBrief,
@@ -85,12 +85,12 @@ function isCloudBlockedRoute(method: string, pathname: string): boolean {
 export async function handleDecisionWorkbenchRequest(
   workbench: DecisionWorkbench,
   request: Request,
-  options: HandleWorkbenchRequestOptions = {},
+  options: HandleWorkbenchRequestOptions,
 ): Promise<Response | null> {
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
   const pathname = url.pathname;
-  const mode = options.mode ?? 'local';
+  const mode = options.mode;
   const now = options.now ?? new Date();
   const nowIso = now.toISOString();
   const todayIso = nowIso.slice(0, 10);
