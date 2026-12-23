@@ -19,3 +19,11 @@ status: accepted
 - `data/local/decision.db`는 `drizzle/decision/` 마이그레이션으로 독립 관리되는 파생 읽기 모델(CQRS Read Model)이다. 기존 `migrateSqlite(client, 'drizzle')`는 하위 디렉터리를 무시하므로 `union.db`와 완전히 격리된다.
 - `Decision` 컨텍스트는 `Organization`·`Accounting`·`Archive`의 정본을 읽기 전용 ACL(`UnionRepositories`, `ContentSource`)로만 참조하며(`union.db` 미존재 시에도 빈 DB를 자동 생성하지 않고 독립 실행), `op_committee` 브리프에서는 `summarizeOrganQuorum`을 통해 `OP_COMMITTEE` 의결위원 과반 정족수와 감사 배석자(`observer`, 비정족수) 수를 자동 표기한다.
 - `data/local/decision.db`와 `reports/decision/`은 `.gitignore` 및 `.githooks/pre-push`에 의해 Git 추적에서 전면 격리되며, 로컬 웹 서버는 `127.0.0.1` 루프백만 허용하고 브리프 출력·MCP 응답은 기본적으로 실명·연락처 마스킹(`redactPii`)을 지원한다.
+
+## Phase 1 Evolution (2026-12-23)
+
+- **비공개 클라우드 Read-Only 전환**: `plu-decision.pages.dev`는 열람·4모드 브리프·최종 동기화 시각 표시 전용이며, 서버 라우터(`mode: 'cloud'`)가 모든 쓰기·관리 경로를 `403 Forbidden`으로 차단한다.
+- **`.md` 단일 SSOT 날짜 확정 및 `sha256` 승계**: `reviewStatus: 'curated'`를 본문 교정 보호 전용으로 한정하고 수동 날짜 확정을 개별 `.md` frontmatter(`dateStatus: 'confirmed' | 'confirmed_undated'`)에 저장한다. `distill --force` 및 파일명 변경 시 `role ∈ {'primary_text', 'original'}` 지문 유일 일치로 확정 날짜를 승계한다.
+- **미사용 `event` 제거·3계층·Slot 1 `SUPERSEDES`·2단계 억제**: 사멸 `event` 노드 생성을 삭제하고, 복합 규칙 기반 3계층(`core`/`supporting`/`archive`), 처우 시계열(Slot 1) 자동 `SUPERSEDES`(중간 억제 시 `ambiguous` 공존), 단체협약 `AMENDS_NORM` 날짜순 정렬, 사안 파일 명시 `CONFLICTS_WITH`(`COMPLIANCE_GAP`) 병렬 비교를 적용한다.
+- **로컬 3프로세스 협력 락 및 단방향 증분 D1 동기화**: 웹·T3 MCP·CLI 쓰기는 `data/local/.decision-write.lock`과 SQLite WAL/`busy_timeout=5000`으로 직렬화한다. 클라우드 푸시는 `METHOD+PATH` HMAC-SHA256, `schemaVersion: 2` 선검증(`409`), `sync_token` 전량 업서트 2-쿼리 정리, post-redaction `content_sha256` 문서 단위 원자 청크 교체(`docs` 선행 → `chunks` 후행)를 따른다.
+- **2단계 의미 감사 게이트 (`decision:audit`)**: 볼트 무결성(Stage 1)에 더해 `danglingEdges`, `frontmatterDateMismatches`, `supersedesCycles`, `treatmentScopeViolations` 치명 불변식을 검증한다.

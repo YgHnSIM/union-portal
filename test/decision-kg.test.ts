@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { handleDecisionMcpRequest, DECISION_MCP_TOOLS } from '../src/decision/mcp-server.js';
 import { startDecisionWorkbenchServer } from '../src/decision/server.js';
 import { DecisionWorkbench, InMemoryDecisionWorkbenchStore } from '../src/decision/workbench.js';
@@ -2672,4 +2674,50 @@ test('Slice 3: 라우터 Read-Only 가드·동적 그래프·부분 패치·억�
 
   const mcpAudit = await callTool('kg_audit_graph', { runSync: false });
   assert.ok(mcpAudit && 'result' in mcpAudit);
+});
+
+test('Slice 5: 3모듈 UI vm.Script 구문 검증·4탭·라벨 JSON·하드코딩 제거·gzip 50KB 미만', () => {
+  const localHtml = renderDecisionWorkbenchHtml({ mode: 'local' });
+  const cloudHtml = renderDecisionWorkbenchHtml({ mode: 'cloud' });
+
+  for (const [label, html] of [['local', localHtml], ['cloud', cloudHtml]] as const) {
+    // 1. Both inline executable scripts pass vm.Script
+    const execScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.equal(execScripts.length, 2, `${label} HTML must have exactly 2 executable script tags`);
+    for (const m of execScripts) {
+      assert.doesNotThrow(() => new vm.Script(m[1]!));
+    }
+
+    // 2. decisionLabels JSON parses cleanly without exposing OP_COMMITTEE
+    const jsonMatch = html.match(/<script type="application\/json" id="decisionLabels">([\s\S]*?)<\/script>/);
+    assert.ok(jsonMatch, `${label} HTML must inject #decisionLabels JSON`);
+    const labels = JSON.parse(jsonMatch[1]!) as { briefMode: Record<string, string> };
+    assert.ok(labels.briefMode.op_committee?.includes('운영위'));
+    assert.ok(!labels.briefMode.op_committee?.includes('OP_COMMITTEE'));
+
+    // 3. 4 tabs in both desktop top nav and mobile bottom nav
+    const topNav = html.match(/<div class="tabs-top-inner" id="topTabs">([\s\S]*?)<\/div>/);
+    const bottomNav = html.match(/<nav class="tabs-bottom" id="bottomTabs"[\s\S]*?>([\s\S]*?)<\/nav>/);
+    assert.equal([...(topNav?.[1] ?? '').matchAll(/data-tab="/g)].length, 4);
+    assert.equal([...(bottomNav?.[1] ?? '').matchAll(/data-tab="/g)].length, 4);
+
+    // 4. Responsive breakpoint, theme toggle, zero hardcoded 'case:원청교섭'
+    assert.ok(html.includes('@media (max-width: 760px)'));
+    assert.ok(html.includes('data-theme'));
+    assert.ok(!execScripts[1]![1]!.includes('case:원청교섭'), `${label} client script must not hardcode case:원청교섭`);
+
+    // 5. Gzip payload < 50KB
+    const gzipBytes = zlib.gzipSync(Buffer.from(html, 'utf8')).byteLength;
+    assert.ok(gzipBytes < 50 * 1024, `${label} gzip payload ${gzipBytes} bytes must be < 51200 bytes`);
+  }
+
+  assert.ok(localHtml.includes('id="btnDistill"'));
+  assert.ok(localHtml.includes('id="btnSync"'));
+  assert.ok(localHtml.includes('id="unpushedBadge"'));
+
+  assert.ok(cloudHtml.includes('비공개 클라우드'));
+  assert.ok(cloudHtml.includes('id="authGate"'));
+  assert.ok(cloudHtml.includes('id="btnLogout"'));
+  assert.ok(!cloudHtml.includes('id="btnDistill"'));
+  assert.ok(!cloudHtml.includes('id="btnSync"'));
 });
