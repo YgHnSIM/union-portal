@@ -80,7 +80,13 @@ export function createDecisionHttpServer(options: {
       }
 
       if (method === 'GET' && pathname === '/api/health') {
-        sendJson(res, 200, { ok: true, scope: 'local-loopback-only' });
+        const pushState = await service.getCloudPushState();
+        sendJson(res, 200, {
+          ok: true,
+          scope: 'local-loopback-only',
+          hasUnpushedChanges: pushState.hasUnpushedChanges,
+          lastPushedAt: pushState.lastPushedAt,
+        });
         return;
       }
 
@@ -112,6 +118,7 @@ export function createDecisionHttpServer(options: {
       });
 
       const handled = await handleDecisionWorkbenchRequest(service.workbench, webReq, {
+        mode: 'local',
         onBriefGenerated: async (brief, params) => {
           if (!params.save) return undefined;
           const slug = params.caseId.replace(/^case:/, '').replace(/[^\w가-힣-]/g, '_');

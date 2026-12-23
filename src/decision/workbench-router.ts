@@ -5,13 +5,30 @@
  * Zero node:* imports (ADR-0001 / ADR-0004 / ADR-0010).
  */
 import type { RenderedBrief } from '../domain/decision-engine.js';
-import type {
-  BriefMode,
-  DecisionActionItem,
-  KgNodeKind,
-  NormTier,
+import {
+  VALID_ACTION_STATUSES,
+  VALID_VISIBILITY_TIERS,
+  type ActionStatus,
+  type BriefMode,
+  type DecisionActionItem,
+  type DocRole,
+  type KgNodeKind,
+  type NormTier,
+  type VisibilityTier,
 } from '../domain/decision-ontology.js';
-import type { DecisionWorkbench } from './workbench.js';
+import type {
+  DecisionWorkbench,
+  WorkbenchDocDateUpdateInput,
+} from './workbench.js';
+
+function parseTiersParam(raw: string | null): VisibilityTier[] | undefined {
+  if (!raw) return undefined;
+  const parsed = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s): s is VisibilityTier => VALID_VISIBILITY_TIERS.has(s as VisibilityTier));
+  return parsed.length > 0 ? parsed : undefined;
+}
 
 export function applyDecisionSecurityHeaders(headers: Headers, isApi: boolean): void {
   headers.set('X-Robots-Tag', 'noindex, nofollow');
@@ -35,6 +52,7 @@ export function decisionJsonResponse(
 }
 
 export interface HandleWorkbenchRequestOptions {
+  mode?: 'local' | 'cloud';
   now?: Date;
   onBriefGenerated?: (
     brief: RenderedBrief,
@@ -42,8 +60,25 @@ export interface HandleWorkbenchRequestOptions {
   ) => Promise<Record<string, unknown> | void>;
 }
 
+const CLOUD_READONLY_MESSAGE =
+  '비공개 클라우드는 읽기 전용입니다. 수정은 로컬 작업실에서 진행하세요.';
+
+function isCloudBlockedRoute(method: string, pathname: string): boolean {
+  if (method === 'POST' && pathname === '/api/actions') return true;
+  if (method === 'POST' && pathname === '/api/actions/status') return true;
+  if (method === 'POST' && pathname === '/api/suppress-edge') return true;
+  if (method === 'POST' && pathname === '/api/restore-edge') return true;
+  if (method === 'GET' && pathname === '/api/suppressed-edges') return true;
+  if (method === 'GET' && pathname === '/api/undated-docs') return true;
+  if (method === 'POST' && pathname === '/api/docs/date') return true;
+  if (method === 'POST' && pathname === '/api/docs/dates') return true;
+  if (method === 'POST' && pathname === '/api/distill') return true;
+  if (method === 'POST' && pathname === '/api/sync') return true;
+  return false;
+}
+
 /**
- * Handles the 10 shared Decision Workbench HTTP routes.
+ * Handles the shared Decision Workbench HTTP routes with mode-based capability guarding.
  * Returns `null` for routes outside the shared workspace contract so outer
  * adapters handle UI shell, auth, HMAC sync, distill/sync, or 404.
  */
@@ -55,9 +90,14 @@ export async function handleDecisionWorkbenchRequest(
   const url = new URL(request.url);
   const method = request.method.toUpperCase();
   const pathname = url.pathname;
+  const mode = options.mode ?? 'local';
   const now = options.now ?? new Date();
   const nowIso = now.toISOString();
   const todayIso = nowIso.slice(0, 10);
+
+  if (mode === 'cloud' && isCloudBlockedRoute(method, pathname)) {
+    return decisionJsonResponse({ error: CLOUD_READONLY_MESSAGE }, 403);
+  }
 
   if (method === 'GET' && pathname === '/api/overview') {
     const overview = await workbench.getOverview(todayIso);
@@ -65,8 +105,14 @@ export async function handleDecisionWorkbenchRequest(
   }
 
   if (method === 'GET' && pathname.startsWith('/api/cases/')) {
-    const caseId = decodeURIComponent(pathname.slice('/api/cases/'.length));
-    const ws = await workbench.getCaseWorkspace(caseId, todayIso);
+    let caseId: string;
+    try {
+      caseId = decodeURIComponent(pathname.slice('/api/cases/'.length));
+    } catch {
+      return decisionJsonResponse({ error: '유효하지 않은 사안 경로입니다.' }, 400);
+    }
+    const tiers = parseTiersParam(url.searchParams.get('tiers'));
+    const ws = await workbench.getCaseWorkspace(caseId, { todayIso, tiers });
     if (!ws) return decisionJsonResponse({ error: `사안을 찾을 수 없습니다: ${caseId}` }, 404);
     return decisionJsonResponse(ws);
   }
@@ -77,20 +123,40 @@ export async function handleDecisionWorkbenchRequest(
     const kind = (url.searchParams.get('kind') || undefined) as KgNodeKind | undefined;
     const limit = Number(url.searchParams.get('limit') || 30);
     const redactPii = url.searchParams.get('redact') === '1';
+    const tiers = parseTiersParam(url.searchParams.get('tiers'));
     const result = await workbench.searchKnowledge({
       query,
       caseId,
       kind,
       limit,
       redactPii,
+      tiers,
     });
     return decisionJsonResponse(result);
   }
 
   if (method === 'GET' && pathname === '/api/graph') {
-    const seedId = url.searchParams.get('seed') || 'case:원청교섭';
+    let seedId = url.searchParams.get('seed')?.trim() ?? '';
+    if (!seedId) {
+      const ov = await workbench.getOverview(todayIso);
+      const activeCase = ov.cases.find((c) => c.node.props.status === 'active');
+      seedId = activeCase?.node.nodeId ?? ov.cases[0]?.node.nodeId ?? '';
+      if (!seedId) return decisionJsonResponse({ nodes: [], edges: [] });
+    }
     const hops = Math.max(1, Math.min(Number(url.searchParams.get('hops') || 2), 3));
-    const subgraph = await workbench.getSubgraph({ seedId, hops });
+    const tiers = parseTiersParam(url.searchParams.get('tiers'));
+    const rawMax = url.searchParams.get('maxNodes');
+    const maxNodes =
+      rawMax !== null && rawMax !== '' && Number.isFinite(Number(rawMax))
+        ? Math.max(10, Math.min(Number(rawMax), 200))
+        : undefined;
+    const subgraph = await workbench.getSubgraph({
+      seedId,
+      hops,
+      tiers,
+      maxNodes,
+      todayIso,
+    });
     return decisionJsonResponse(subgraph);
   }
 
@@ -172,6 +238,32 @@ export async function handleDecisionWorkbenchRequest(
     return decisionJsonResponse(stats ? { ok: true, stats } : { ok: true });
   }
 
+  if (method === 'POST' && pathname === '/api/actions/status') {
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body) {
+      return decisionJsonResponse({ error: '유효한 JSON 본문이 필요합니다.' }, 400);
+    }
+    const caseId = String(body.caseId ?? '').trim();
+    const actionId = String(body.actionId ?? '').trim();
+    const status = String(body.status ?? '').trim() as ActionStatus;
+    if (!caseId || !actionId || !VALID_ACTION_STATUSES.has(status)) {
+      return decisionJsonResponse(
+        { error: '유효한 caseId, actionId, status가 필요합니다.' },
+        400,
+      );
+    }
+    try {
+      const stats = await workbench.patchCaseActionStatus(caseId, actionId, status, nowIso);
+      return decisionJsonResponse(stats ? { ok: true, stats } : { ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('찾을 수 없습니다')) {
+        return decisionJsonResponse({ error: msg }, 404);
+      }
+      throw err;
+    }
+  }
+
   if (method === 'POST' && pathname === '/api/suppress-edge') {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const caseId = String(body.caseId ?? '');
@@ -179,8 +271,86 @@ export async function handleDecisionWorkbenchRequest(
     if (!caseId || !edgeId) {
       return decisionJsonResponse({ error: 'caseId와 edgeId가 필요합니다.' }, 400);
     }
-    const stats = await workbench.suppressEdge(caseId, edgeId, nowIso);
+    try {
+      const stats = await workbench.suppressEdge(caseId, edgeId, nowIso);
+      return decisionJsonResponse(stats ? { ok: true, stats } : { ok: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('curated') || msg.includes('숨길 수 없습니다')) {
+        return decisionJsonResponse({ error: msg }, 400);
+      }
+      throw err;
+    }
+  }
+
+  if (method === 'POST' && pathname === '/api/restore-edge') {
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const caseId = String(body.caseId ?? '').trim();
+    const edgeId = String(body.edgeId ?? '').trim();
+    if (!caseId || !edgeId) {
+      return decisionJsonResponse({ error: 'caseId와 edgeId가 필요합니다.' }, 400);
+    }
+    const stats = await workbench.restoreSuppressedEdge(caseId, edgeId);
     return decisionJsonResponse(stats ? { ok: true, stats } : { ok: true });
+  }
+
+  if (method === 'GET' && pathname === '/api/suppressed-edges') {
+    const items = await workbench.listSuppressedEdges();
+    return decisionJsonResponse({ items });
+  }
+
+  if (method === 'GET' && pathname === '/api/undated-docs') {
+    const caseId = url.searchParams.get('case') || undefined;
+    const docRole = (url.searchParams.get('role') || undefined) as DocRole | undefined;
+    const rawLimit = url.searchParams.get('limit');
+    const limit =
+      rawLimit !== null && rawLimit !== '' && Number.isFinite(Number(rawLimit))
+        ? Number(rawLimit)
+        : undefined;
+    const redactPii = url.searchParams.get('redact') === '1';
+    const docs = await workbench.listUndatedDocs({ caseId, docRole, limit, redactPii });
+    return decisionJsonResponse({ docs });
+  }
+
+  if (method === 'POST' && pathname === '/api/docs/date') {
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || !body.docId) {
+      return decisionJsonResponse({ error: 'docId, issuedOn, datePrecision, dateStatus가 필요합니다.' }, 400);
+    }
+    const entry = {
+      docId: String(body.docId),
+      issuedOn: body.issuedOn === null ? null : String(body.issuedOn ?? ''),
+      datePrecision: String(body.datePrecision ?? ''),
+      dateStatus: String(body.dateStatus ?? ''),
+      ...(body.candidateSource ? { candidateSource: String(body.candidateSource) } : {}),
+    } as WorkbenchDocDateUpdateInput;
+    const sync = body.sync !== false;
+    try {
+      const result = await workbench.setDocDates([entry], { sync });
+      return decisionJsonResponse(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('찾을 수 없습니다')) {
+        return decisionJsonResponse({ error: msg }, 404);
+      }
+      return decisionJsonResponse({ error: msg }, 400);
+    }
+  }
+
+  if (method === 'POST' && pathname === '/api/docs/dates') {
+    const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!body || !Array.isArray(body.entries)) {
+      return decisionJsonResponse({ error: 'entries 배열이 필요합니다.' }, 400);
+    }
+    const entries = body.entries as WorkbenchDocDateUpdateInput[];
+    const sync = body.sync !== false;
+    try {
+      const result = await workbench.setDocDates(entries, { sync });
+      return decisionJsonResponse(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return decisionJsonResponse({ error: msg }, 400);
+    }
   }
 
   return null;

@@ -67,7 +67,10 @@ import { DecisionService } from '../src/services/decision-service.js';
 import { MemberService } from '../src/services/member-service.js';
 import { syncMasterConfig } from '../src/services/sync-config.js';
 import { LocalFileStorage } from '../src/storage/blob-storage.js';
-import { FileSystemContentSource } from '../src/storage/content-source.js';
+import {
+  FileSystemContentSource,
+  InMemoryContentSource,
+} from '../src/storage/content-source.js';
 import { openSqliteConnection } from '../src/storage/sqlite/client.js';
 import { openDecisionDbConnection } from '../src/storage/sqlite/decision-repositories.js';
 import { migrateSqlite } from '../src/storage/sqlite/migrate.js';
@@ -436,13 +439,13 @@ test('Work -> work-md distill(비파괴·curated 보호) -> KG sync -> 검색·�
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
 
-    // 6. Test MCP JSON-RPC protocol (9 tools + default redaction)
+    // 6. Test MCP JSON-RPC protocol (14 tools + default redaction)
     const initRes = await handleDecisionMcpRequest(service, { jsonrpc: '2.0', id: 1, method: 'initialize' });
     assert.equal((initRes?.result as { protocolVersion: string }).protocolVersion, '2024-11-05');
 
     const listRes = await handleDecisionMcpRequest(service, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
     assert.equal(((listRes?.result as { tools: unknown[] }).tools).length, DECISION_MCP_TOOLS.length);
-    assert.equal(DECISION_MCP_TOOLS.length, 9);
+    assert.equal(DECISION_MCP_TOOLS.length, 14);
 
     const callBrief = await handleDecisionMcpRequest(service, {
       jsonrpc: '2.0',
@@ -1061,6 +1064,7 @@ test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 �
   const ovRes = await handleDecisionWorkbenchRequest(
     wb,
     new Request('http://local/api/overview'),
+    { mode: 'local' },
   );
   assert.equal(ovRes?.status, 200);
   const ov = (await ovRes!.json()) as { cases: Array<{ docCount: number }>; opCommitteeQuorum: { quorumRequired: number } };
@@ -1071,6 +1075,7 @@ test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 �
   const searchRes = await handleDecisionWorkbenchRequest(
     wb,
     new Request('http://local/api/search?q=' + encodeURIComponent('가족수당') + '&redact=1'),
+    { mode: 'local' },
   );
   assert.equal(searchRes?.status, 200);
   const searchJson = (await searchRes!.json()) as { chunks: Array<{ snippet: string }> };
@@ -1082,6 +1087,7 @@ test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 �
   const normsRes = await handleDecisionWorkbenchRequest(
     wb,
     new Request('http://local/api/norms?articleNo=' + encodeURIComponent('제46조')),
+    { mode: 'local' },
   );
   const normsJson = (await normsRes!.json()) as { articles: Array<{ citedBy: unknown[] }> };
   assert.equal(normsJson.articles.length, 1);
@@ -1094,6 +1100,7 @@ test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 �
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ caseId: 'case:없는사안', mode: 'negotiation' }),
     }),
+    { mode: 'local' },
   );
   assert.equal(missingBrief?.status, 404);
 
@@ -1104,6 +1111,7 @@ test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 �
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ caseId: 'case:임금교섭', mode: 'op_committee', redactPii: true }),
     }),
+    { mode: 'local' },
   );
   assert.equal(okBrief?.status, 200);
   const briefJson = (await okBrief!.json()) as { markdown: string };
@@ -1130,6 +1138,7 @@ test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 �
         action: { actionId: 'act:mem:1', title: '메모리 후속조치', status: 'open', clockKind: 'general', dueDate: null, note: '' },
       }),
     }),
+    { mode: 'local' },
   );
   assert.equal(actRes?.status, 200);
   assert.ok(store.nodes.some((n) => n.nodeId === 'act:mem:1' && n.caseId === 'case:임금교섭'));
@@ -1141,6 +1150,7 @@ test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 �
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ caseId: '임금교섭', edgeId: 'e:auto:1' }),
     }),
+    { mode: 'local' },
   );
   assert.equal(supRes?.status, 200);
   assert.ok(!store.edges.some((e) => e.edgeId === 'e:auto:1'));
@@ -2022,4 +2032,478 @@ test('Slice 1: 4모드 renderDecisionBrief·evaluateGraphSemanticAudit·resolveA
     await verifyTimestampedHttpSyncRequest('test-secret', ts, 'POST', '/api/sync/other', '{"ok":true}', sig, Number(ts)),
     false,
   );
+});
+
+test('Slice 3: 라우터 Read-Only 가드·동적 그래프·부분 패치·억제/복원·날짜 API·정렬·검색 승격·MCP 14종', async () => {
+  const store = new InMemoryDecisionWorkbenchStore({
+    nodes: [
+      {
+        nodeId: 'case:신규2027',
+        kind: 'case',
+        label: '2027 신규 교섭',
+        caseId: 'case:신규2027',
+        summary: '신규 사안',
+        props: { status: 'active', forum: '노사교섭' },
+        origin: 'curated',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'case:타사안',
+        kind: 'case',
+        label: '타 사안',
+        caseId: 'case:타사안',
+        summary: '별개 사안',
+        props: { status: 'preparing', forum: '사측 협의' },
+        origin: 'curated',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'doc:신규2027:core',
+        kind: 'document',
+        label: '핵심 공문',
+        caseId: 'case:신규2027',
+        summary: '임금 요구 공문',
+        props: { docRole: 'official_sent', issuedOn: '2026-12-01', datePrecision: 'exact_day', visibilityTier: 'core', keyTakeaway: '홍길동 요구' },
+        origin: 'frontmatter',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'doc:신규2027:arch',
+        kind: 'document',
+        label: '참고 메모 임금',
+        caseId: 'case:신규2027',
+        summary: '홍길동 010-1234-5678 임금 참고',
+        props: { docRole: 'reference', issuedOn: null, datePrecision: 'undated', dateStatus: 'inferred', visibilityTier: 'archive', keyTakeaway: '김철수 메모' },
+        origin: 'frontmatter',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'doc:타사안:pending',
+        kind: 'document',
+        label: '타사안 미회신 공문',
+        caseId: 'case:타사안',
+        summary: '타사안 공문',
+        props: { docRole: 'official_sent', issuedOn: '2026-12-05', datePrecision: 'exact_day', visibilityTier: 'core' },
+        origin: 'frontmatter',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'norm:단체협약:제10조',
+        kind: 'norm',
+        label: '단체협약 제10조',
+        caseId: null,
+        summary: '병가 조항',
+        props: { tier: 'cba', articleNo: '제10조', visibilityTier: 'core' },
+        origin: 'frontmatter',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'doc:별도합의:late',
+        kind: 'document',
+        label: '후기 별도합의',
+        caseId: null,
+        summary: '2026 개정',
+        props: { docRole: 'side_agreement', issuedOn: '2026-06-01', effectiveOn: '2026-07-01', visibilityTier: 'core' },
+        origin: 'frontmatter',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'doc:별도합의:early',
+        kind: 'document',
+        label: '전기 별도합의',
+        caseId: null,
+        summary: '2025 개정',
+        props: { docRole: 'side_agreement', issuedOn: '2025-02-01', visibilityTier: 'core' },
+        origin: 'frontmatter',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+    ],
+    edges: [
+      { edgeId: 'e:belong:core', srcId: 'doc:신규2027:core', predicate: 'BELONGS_TO_CASE', dstId: 'case:신규2027', polarity: 'neutral', weight: 1, origin: 'frontmatter', chunkId: null, evidenceQuote: '', props: { visibilityTier: 'core' } },
+      { edgeId: 'e:belong:arch', srcId: 'doc:신규2027:arch', predicate: 'BELONGS_TO_CASE', dstId: 'case:신규2027', polarity: 'neutral', weight: 1, origin: 'frontmatter', chunkId: null, evidenceQuote: '', props: { visibilityTier: 'core' } },
+      { edgeId: 'e:auto:sup', srcId: 'doc:신규2027:arch', predicate: 'ADDRESSES_CASE', dstId: 'case:신규2027', polarity: 'neutral', weight: 0.65, origin: 'regex_mention', chunkId: null, evidenceQuote: '', props: { visibilityTier: 'archive' } },
+      { edgeId: 'e:cur:gap', srcId: 'case:신규2027', predicate: 'CONFLICTS_WITH', dstId: 'norm:단체협약:제10조', polarity: 'rebutting', weight: 1, origin: 'curated', chunkId: null, evidenceQuote: '이행 공백', props: { visibilityTier: 'core', gapKind: 'COMPLIANCE_GAP' } },
+      { edgeId: 'e:amend:late', srcId: 'doc:별도합의:late', predicate: 'AMENDS_NORM', dstId: 'norm:단체협약:제10조', polarity: 'neutral', weight: 1, origin: 'header_meta', chunkId: null, evidenceQuote: '2026 개정', props: { visibilityTier: 'core' } },
+      { edgeId: 'e:amend:early', srcId: 'doc:별도합의:early', predicate: 'AMENDS_NORM', dstId: 'norm:단체협약:제10조', polarity: 'neutral', weight: 1, origin: 'header_meta', chunkId: null, evidenceQuote: '2025 개정', props: { visibilityTier: 'core' } },
+    ],
+    docs: [
+      {
+        relPath: 'docs/사안/신규2027/arch.md',
+        frontmatter: {
+          id: 'doc:신규2027:arch',
+          title: '홍길동 참고 메모',
+          vaultAxis: '사안',
+          sourceFolder: '신규2027',
+          caseIds: ['case:신규2027'],
+          topicIds: [],
+          docRole: 'reference',
+          issuedOn: null,
+          datePrecision: 'undated',
+          dateStatus: 'inferred',
+          dateCandidates: [{ date: '2026-10-01', precision: 'exact_day', source: 'body_heading', snippet: '홍길동 010-1234-5678' }],
+          caseNumbers: [],
+          repliesTo: [],
+          citesNorms: [],
+          citesPrecedents: [],
+          extractMethod: 'paired_md',
+          reviewStatus: 'auto',
+          summary: '김철수 요약',
+          rawArtifacts: [],
+          distilledAt: '2026-12-01T00:00:00Z',
+        },
+        body: '본문 홍길동 010-1234-5678',
+      },
+    ],
+    directoryBundle: {
+      people: [
+        { personId: 'M-9001', kind: 'member', name: '홍길동', phone: '010-1234-5678', email: 'hong@example.test', status: 'active', note: '' },
+        { personId: 'E-9001', kind: 'external', name: '김철수', phone: '', email: '', status: 'active', note: '' },
+      ],
+      aliases: [],
+      privacy: { forbiddenNames: ['홍길동', '김철수'], targetMask: {}, exactNoteReplacements: {} },
+    },
+  });
+  store.cloudPushState = {
+    lastPushedAt: '2026-12-20T00:00:00Z',
+    lastPushedSyncRunId: '1',
+    hasUnpushedChanges: true,
+  };
+  const wb = new DecisionWorkbench(store);
+
+  // 1. mode: 'cloud' blocks all 10 write/local routes with 403 while read/brief routes return 200
+  const cloudBlocked: Array<[string, string, unknown?]> = [
+    ['POST', '/api/actions', { caseId: 'case:신규2027', action: { actionId: 'a1', title: 't', status: 'open', clockKind: 'general', dueDate: null, note: '' } }],
+    ['POST', '/api/actions/status', { caseId: 'case:신규2027', actionId: 'a1', status: 'completed' }],
+    ['POST', '/api/suppress-edge', { caseId: 'case:신규2027', edgeId: 'e:auto:sup' }],
+    ['POST', '/api/restore-edge', { caseId: 'case:신규2027', edgeId: 'e:auto:sup' }],
+    ['GET', '/api/suppressed-edges'],
+    ['GET', '/api/undated-docs'],
+    ['POST', '/api/docs/date', { docId: 'doc:신규2027:arch', issuedOn: '2026-10-01', datePrecision: 'exact_day', dateStatus: 'confirmed' }],
+    ['POST', '/api/docs/dates', { entries: [] }],
+    ['POST', '/api/distill', {}],
+    ['POST', '/api/sync', {}],
+  ];
+  for (const [m, p, body] of cloudBlocked) {
+    const res = await handleDecisionWorkbenchRequest(
+      wb,
+      new Request(`https://cloud.example${p}`, {
+        method: m,
+        headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      }),
+      { mode: 'cloud' },
+    );
+    assert.equal(res?.status, 403, `cloud mode must return 403 for ${m} ${p}`);
+  }
+  assert.equal((await handleDecisionWorkbenchRequest(wb, new Request('https://cloud.example/api/overview'), { mode: 'cloud' }))?.status, 200);
+  assert.equal((await handleDecisionWorkbenchRequest(wb, new Request('https://cloud.example/api/cases/' + encodeURIComponent('case:신규2027')), { mode: 'cloud' }))?.status, 200);
+  assert.equal((await handleDecisionWorkbenchRequest(wb, new Request('https://cloud.example/api/graph'), { mode: 'cloud' }))?.status, 200);
+  assert.equal(
+    (
+      await handleDecisionWorkbenchRequest(
+        wb,
+        new Request('https://cloud.example/api/brief', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ caseId: 'case:신규2027', mode: 'op_committee', redactPii: true }),
+        }),
+        { mode: 'cloud' },
+      )
+    )?.status,
+    200,
+  );
+
+  // 2. Malformed percent-encoding returns 400
+  const badDecode = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/cases/%E0%A4%A'),
+    { mode: 'local' },
+  );
+  assert.equal(badDecode?.status, 400);
+
+  // 3. /api/graph without ?seed= dynamically picks active 2027 case
+  const dynGraph = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/graph?tiers=core'),
+    { mode: 'local' },
+  );
+  const dynGraphJson = (await dynGraph!.json()) as { nodes: KgNode[] };
+  assert.ok(dynGraphJson.nodes.some((n) => n.nodeId === 'case:신규2027'));
+  assert.ok(!dynGraphJson.nodes.some((n) => n.nodeId === 'doc:신규2027:arch'));
+
+  // 4. InMemoryDecisionWorkbenchStore.upsertCaseAction sets actionStatus + partial status patch preserves metadata
+  await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        caseId: 'case:신규2027',
+        action: {
+          actionId: 'act:2027:1',
+          title: '후속 점검',
+          status: 'in_progress',
+          clockKind: 'reply_wait',
+          dueDate: '2027-01-15',
+          baseDate: '2026-12-20',
+          relatedDocId: 'doc:신규2027:core',
+          ownerRole: '사무국장',
+          note: '메모',
+        },
+      }),
+    }),
+    { mode: 'local' },
+  );
+  const createdAction = store.nodes.find((n) => n.nodeId === 'act:2027:1')!;
+  assert.equal(createdAction.props.actionStatus, 'in_progress');
+  assert.equal(createdAction.props.status, undefined);
+
+  const patchOk = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/actions/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseId: 'case:신규2027', actionId: 'act:2027:1', status: 'completed' }),
+    }),
+    { mode: 'local' },
+  );
+  assert.equal(patchOk?.status, 200);
+  const patchedAction = store.nodes.find((n) => n.nodeId === 'act:2027:1')!;
+  assert.equal(patchedAction.props.actionStatus, 'completed');
+  assert.equal(patchedAction.props.ownerRole, '사무국장');
+  assert.equal(patchedAction.props.baseDate, '2026-12-20');
+  assert.equal(patchedAction.props.relatedDocId, 'doc:신규2027:core');
+
+  const patch404 = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/actions/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseId: 'case:신규2027', actionId: 'act:missing', status: 'open' }),
+    }),
+    { mode: 'local' },
+  );
+  assert.equal(patch404?.status, 404);
+
+  // 5. curated suppress rejected (400); suppress -> list -> restore round-trip works
+  const curSup = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/suppress-edge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseId: 'case:신규2027', edgeId: 'e:cur:gap' }),
+    }),
+    { mode: 'local' },
+  );
+  assert.equal(curSup?.status, 400);
+
+  assert.equal(
+    (
+      await handleDecisionWorkbenchRequest(
+        wb,
+        new Request('http://local/api/suppress-edge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ caseId: 'case:신규2027', edgeId: 'e:auto:sup' }),
+        }),
+        { mode: 'local' },
+      )
+    )?.status,
+    200,
+  );
+  const listSup = (await (
+    await handleDecisionWorkbenchRequest(wb, new Request('http://local/api/suppressed-edges'), { mode: 'local' })
+  )!.json()) as { items: Array<{ edgeId: string }> };
+  assert.deepEqual(listSup.items.map((x) => x.edgeId), ['e:auto:sup']);
+
+  await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/restore-edge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseId: 'case:신규2027', edgeId: 'e:auto:sup' }),
+    }),
+    { mode: 'local' },
+  );
+  assert.ok(store.edges.some((e) => e.edgeId === 'e:auto:sup'));
+
+  // 6. Undated docs redaction + single/batch date APIs
+  const undRes = (await (
+    await handleDecisionWorkbenchRequest(wb, new Request('http://local/api/undated-docs?redact=1'), { mode: 'local' })
+  )!.json()) as { docs: Array<{ docId: string; title: string; dateCandidates: Array<{ snippet: string }> }> };
+  assert.equal(undRes.docs.length, 1);
+  assert.ok(!JSON.stringify(undRes.docs[0]).includes('홍길동'));
+  assert.ok(!JSON.stringify(undRes.docs[0]).includes('010-1234-5678'));
+
+  const badDate = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/docs/date', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        docId: 'doc:신규2027:arch',
+        issuedOn: '2026-10-01',
+        datePrecision: 'exact_day',
+        dateStatus: 'confirmed',
+        candidateSource: 'raw_mtime_ref_only',
+      }),
+    }),
+    { mode: 'local' },
+  );
+  assert.equal(badDate?.status, 400);
+
+  const okDate = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/docs/dates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        entries: [
+          { docId: 'doc:신규2027:arch', issuedOn: '2026-10-01', datePrecision: 'exact_day', dateStatus: 'confirmed' },
+        ],
+      }),
+    }),
+    { mode: 'local' },
+  );
+  assert.equal(okDate?.status, 200);
+  assert.equal((await wb.listUndatedDocs()).length, 0);
+
+  // 7. lookupNorms sorts AMENDS_NORM chronologically by (effectiveOn ?? issuedOn)
+  const norms = await wb.lookupNorms({ articleNo: '제10조' });
+  assert.deepEqual(
+    norms.articles[0]!.amendments.map((a) => a.docId),
+    ['doc:별도합의:early', 'doc:별도합의:late'],
+  );
+
+  // 8. searchKnowledge orders coreNodes before promotedNodes & scrubs extended props
+  const srch = await wb.searchKnowledge({ query: '임금', redactPii: true });
+  assert.equal(srch.coreNodes[0]?.nodeId, 'doc:신규2027:core');
+  assert.equal(srch.promotedNodes[0]?.nodeId, 'doc:신규2027:arch');
+  assert.equal(srch.promotedCount, 1);
+  assert.ok(!JSON.stringify(srch).includes('홍길동'));
+  assert.ok(!JSON.stringify(srch).includes('김철수'));
+
+  // 9. getCaseWorkspace scopes alerts, builds briefingView & filters tiers
+  const ws = await wb.getCaseWorkspace('case:신규2027', { todayIso: '2026-12-23', tiers: ['core'] });
+  assert.ok(ws);
+  assert.equal(ws.documents.length, 1);
+  assert.equal(ws.complianceGaps.length, 1);
+  assert.ok(!ws.alerts.unansweredLetters.some((u) => u.docId === 'doc:타사안:pending'));
+  assert.ok(ws.briefingView.nowSectionBlocks.some((b) => b.kind === 'compliance_gaps'));
+
+  // 10. Local HTTP server /api/health exposes hasUnpushedChanges & lastPushedAt
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'union-slice3-srv-'));
+  const decConn = await openDecisionDbConnection(path.join(tmp, 'data', 'local', 'decision.db'), DECISION_MIG_DIR);
+  try {
+    const svc = new DecisionService({
+      projectRoot: tmp,
+      decisionRepos: decConn.repos,
+      mdVault: new LocalWorkMdVault(path.join(tmp, 'work-md')),
+      contentSource: new InMemoryContentSource({
+        graph: {
+          schemaVersion: 3,
+          projectRoot: tmp,
+          documents: [],
+          listedDocuments: [],
+          documentsById: new Map(),
+          topicsById: new Map(),
+          sourcesById: new Map(),
+          sourcePathsById: new Map(),
+          momSourcesById: new Map(),
+        },
+      }),
+    });
+    const { url, server } = await startDecisionWorkbenchServer({ service: svc, projectRoot: tmp, port: 0 });
+    try {
+      const health = (await (await fetch(`${url}/api/health`)).json()) as {
+        ok: boolean;
+        hasUnpushedChanges: boolean;
+        lastPushedAt: string | null;
+      };
+      assert.equal(health.ok, true);
+      assert.equal(typeof health.hasUnpushedChanges, 'boolean');
+      assert.equal(health.lastPushedAt, null);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  } finally {
+    decConn.close();
+    await fs.rm(tmp, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
+  }
+
+  // 11. MCP 14 tools: kg_timeline_actions + 5 new tools
+  const callTool = async (name: string, args: Record<string, unknown>) =>
+    handleDecisionMcpRequest(wb, {
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    });
+
+  const tlRes = await callTool('kg_timeline_actions', { caseId: 'case:신규2027' });
+  const tlData = JSON.parse(((tlRes?.result as { content: Array<{ text: string }> }).content[0]!).text) as {
+    datedMilestones: unknown[];
+    undatedDocs: unknown[];
+    recentDocuments: unknown[];
+  };
+  assert.ok(Array.isArray(tlData.datedMilestones));
+  assert.ok(Array.isArray(tlData.undatedDocs));
+  assert.ok(Array.isArray(tlData.recentDocuments));
+
+  // Re-add an undated doc with synthetic PII to test kg_list_undated_docs default redaction
+  store.docs.push({
+    relPath: 'docs/사안/신규2027/u-mcp.md',
+    frontmatter: {
+      id: 'doc:신규2027:u-mcp',
+      title: '홍길동 MCP 미확인',
+      vaultAxis: '사안',
+      sourceFolder: '신규2027',
+      caseIds: ['case:신규2027'],
+      topicIds: [],
+      docRole: 'reference',
+      issuedOn: null,
+      datePrecision: 'undated',
+      dateStatus: 'inferred',
+      caseNumbers: [],
+      repliesTo: [],
+      citesNorms: [],
+      citesPrecedents: [],
+      extractMethod: 'paired_md',
+      reviewStatus: 'auto',
+      summary: '요약',
+      rawArtifacts: [],
+      distilledAt: '2026-12-01T00:00:00Z',
+    },
+    body: '연락처 010-1234-5678',
+  });
+  const mcpUnd = await callTool('kg_list_undated_docs', { caseId: 'case:신규2027' });
+  const mcpUndText = ((mcpUnd?.result as { content: Array<{ text: string }> }).content[0]!).text;
+  assert.ok(!mcpUndText.includes('홍길동'));
+  assert.ok(!mcpUndText.includes('010-1234-5678'));
+
+  const mcpBadDate = await callTool('kg_set_doc_date', {
+    entries: [{ docId: 'doc:신규2027:u-mcp', issuedOn: '2026-10-01', datePrecision: 'exact_day', dateStatus: 'confirmed', candidateSource: 'raw_mtime_ref_only' }],
+  });
+  assert.ok('error' in (mcpBadDate ?? {}));
+
+  const mcpTooMany = await callTool('kg_set_doc_date', {
+    entries: Array.from({ length: 51 }, (_, i) => ({
+      docId: `doc:x:${i}`,
+      issuedOn: '2026-10-01',
+      datePrecision: 'exact_day',
+      dateStatus: 'confirmed',
+    })),
+  });
+  assert.ok('error' in (mcpTooMany ?? {}));
+
+  const mcpCurSup = await callTool('kg_suppress_edge', { caseId: 'case:신규2027', edgeId: 'e:cur:gap' });
+  assert.ok('error' in (mcpCurSup ?? {}));
+
+  const mcpSup = await callTool('kg_suppress_edge', { caseId: 'case:신규2027', edgeId: 'e:auto:sup' });
+  assert.ok(mcpSup && 'result' in mcpSup);
+  const mcpRest = await callTool('kg_restore_edge', { caseId: 'case:신규2027', edgeId: 'e:auto:sup' });
+  assert.ok(mcpRest && 'result' in mcpRest);
+
+  const mcpAudit = await callTool('kg_audit_graph', { runSync: false });
+  assert.ok(mcpAudit && 'result' in mcpAudit);
 });

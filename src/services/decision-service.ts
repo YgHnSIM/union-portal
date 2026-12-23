@@ -147,7 +147,16 @@ export class DecisionService {
         return deps.unionRepos.people.getDirectoryBundle();
       },
       upsertCaseAction: async (normCaseId, action) => this.upsertCaseAction(normCaseId, action),
+      patchCaseActionStatus: async (normCaseId, actionId, status, updatedAt) =>
+        this.patchCaseActionStatus(normCaseId, actionId, status, updatedAt),
       suppressEdge: async (normCaseId, edgeId) => this.suppressEdge(normCaseId, edgeId),
+      restoreSuppressedEdge: async (normCaseId, edgeId) =>
+        this.restoreSuppressedEdge(normCaseId, edgeId),
+      listSuppressedEdges: () => this.listSuppressedEdges(),
+      listUndatedDocs: (filter) => this.listUndatedDocs(filter),
+      setDocDates: (entries, options) => this.setDocDates(entries, options),
+      getCloudPushState: () => this.getCloudPushState(),
+      runFullAudit: (options) => this.runFullAudit(options),
     });
   }
 
@@ -285,11 +294,7 @@ export class DecisionService {
     caseId: string,
     optionsOrTodayIso?: string | { todayIso?: string; tiers?: VisibilityTier[] },
   ): Promise<CaseWorkspaceData | null> {
-    const todayIso =
-      typeof optionsOrTodayIso === 'string'
-        ? optionsOrTodayIso
-        : optionsOrTodayIso?.todayIso;
-    return this.workbench.getCaseWorkspace(caseId, todayIso);
+    return this.workbench.getCaseWorkspace(caseId, optionsOrTodayIso);
   }
 
   async getCloudPushState(): Promise<CloudPushState> {
@@ -327,7 +332,14 @@ export class DecisionService {
     kind?: KgNodeKind;
     limit?: number;
     redactPii?: boolean;
-  }): Promise<{ nodes: KgNode[]; chunks: KgChunkSearchHit[] }> {
+    tiers?: VisibilityTier[];
+  }): Promise<{
+    nodes: KgNode[];
+    coreNodes: KgNode[];
+    promotedNodes: KgNode[];
+    promotedCount: number;
+    chunks: KgChunkSearchHit[];
+  }> {
     return this.workbench.searchKnowledge(params);
   }
 
@@ -336,6 +348,8 @@ export class DecisionService {
     hops?: number;
     kinds?: KgNodeKind[];
     maxNodes?: number;
+    tiers?: VisibilityTier[];
+    todayIso?: string;
   }): Promise<{ nodes: KgNode[]; edges: KgEdge[] }> {
     return this.workbench.getSubgraph(params);
   }

@@ -107,7 +107,9 @@ function printHelp(): void {
   union decision status [--md-dir <path>] [--decision-db <path>]
   union decision query <text> [--case <case_id>] [--kind <kind>] [--redact]
   union decision brief --case <case_id> [--agenda <id>] [--mode negotiation|letter|hearing|op_committee] [--redact] [--out <path>]
+  union decision push [--url <https://...>] [--secret <token>] [--redact] [--dry-run]
   union decision serve [--port 8790] [--raw-dir <path>] [--md-dir <path>] [--decision-db <path>]
+  union decision mcp [--raw-dir <path>] [--md-dir <path>] [--decision-db <path>]
   union decision mcp [--md-dir <path>] [--decision-db <path>]`);
 }
 
@@ -267,18 +269,27 @@ async function main(): Promise<void> {
       if (sub === 'distill') {
         const res = await decisionService.distill({ force: parsed.flags.has('force') });
         console.log(
-          `원본→MD 정본화 완료: raw=${res.rawFilesScanned}, groups=${res.groupsPlanned}, casesSeeded=${res.casesSeeded}, written=${res.docsWritten}, skippedCurated=${res.docsSkippedCurated}, needsReview=${res.needsReviewCount}`,
+          `원본→MD 정본화 완료: raw=${res.rawFilesScanned}, groups=${res.groupsPlanned}, casesSeeded=${res.casesSeeded}, written=${res.docsWritten}, skippedCurated=${res.docsSkippedCurated}, needsReview=${res.needsReviewCount}, inheritedDates=${res.inheritedConfirmedDates}, ambiguousSha=${res.ambiguousSha256Warnings.length}, renamedOrphans=${res.renamedOrphanMdFiles.length}`,
         );
         console.log('  추출 방식 집계:', JSON.stringify(res.byMethod));
         return;
       }
 
       if (sub === 'audit-md') {
-        const report = await decisionService.auditMd();
+        const report = await decisionService.runFullAudit();
+        const sem = report.semanticAudit;
         console.log(
-          `MD 볼트 감사: raw=${report.rawFileCount}, docs=${report.vaultDocCount}, cases=${report.caseCount}, curated=${report.curatedDocsCount}, unmapped=${report.unmappedRawPaths.length}, stale=${report.staleRawPaths.length}, invalidDocs=${report.invalidDocs.length}, invalidCases=${report.invalidCases.length}, needsReview=${report.needsReviewDocs.length}`,
+          `MD 볼트 감사(Stage 1): raw=${report.rawFileCount}, docs=${report.vaultDocCount}, cases=${report.caseCount}, curated=${report.curatedDocsCount}, unmapped=${report.unmappedRawPaths.length}, stale=${report.staleRawPaths.length}, invalidDocs=${report.invalidDocs.length}, invalidCases=${report.invalidCases.length}, needsReview=${report.needsReviewDocs.length}`,
         );
-        if (report.invalidDocs.length > 0 || report.invalidCases.length > 0 || report.unmappedRawPaths.length > 0) {
+        console.log(
+          `지식그래프 의미 감사(Stage 2): danglingEdges=${sem.danglingEdges}, frontmatterDateMismatches=${sem.frontmatterDateMismatches}, supersedesCycles=${sem.supersedesCycles}, treatmentScopeViolations=${sem.treatmentScopeViolations}, undatedQueue=${sem.undatedQueueCount}, ambiguousSlots=${sem.ambiguousSlots.length}, complianceGaps=${sem.complianceGapsCount}, staleSuppressed=${sem.staleSuppressedEdgeIds.length}, renamedOrphans=${sem.renamedOrphanMdFiles.length}`,
+        );
+        if (
+          report.invalidDocs.length > 0 ||
+          report.invalidCases.length > 0 ||
+          report.unmappedRawPaths.length > 0 ||
+          report.hasFatalViolations
+        ) {
           if (report.unmappedRawPaths.length > 0) console.log('  미매핑 원본 수:', report.unmappedRawPaths.length);
           if (report.invalidDocs.length > 0) console.log('  무효 문서:', report.invalidDocs.slice(0, 10));
           if (report.invalidCases.length > 0) console.log('  무효 사안:', report.invalidCases.slice(0, 10));
@@ -290,7 +301,7 @@ async function main(): Promise<void> {
       if (sub === 'sync') {
         const stats = await decisionService.sync();
         console.log(
-          `지식그래프 동기화 완료: docs=${stats.docsCount}, cases=${stats.casesCount}, nodes=${stats.nodesCount}, edges=${stats.edgesCount}, chunks=${stats.chunksCount}, portalLinked=${stats.portalLinked}, financeLinked=${stats.financeLinked}`,
+          `지식그래프 동기화 완료: docs=${stats.docsCount}, cases=${stats.casesCount}, nodes=${stats.nodesCount}, edges=${stats.edgesCount}, chunks=${stats.chunksCount}, portalLinked=${stats.portalLinked}, financeLinked=${stats.financeLinked}, undated=${stats.undatedDocsCount ?? 0}, archiveEdges=${stats.archiveEdgesCount ?? 0}, conflicts=${stats.conflictsCount ?? 0}`,
         );
         return;
       }
@@ -304,7 +315,7 @@ async function main(): Promise<void> {
         console.log('  관계 집계:', JSON.stringify(ov.edgeCounts));
         if (ov.opCommitteeQuorum) {
           console.log(
-            `  운영위(OP_COMMITTEE) 정족수: voting=${ov.opCommitteeQuorum.votingCount}, quorum=${ov.opCommitteeQuorum.quorumRequired}, observer=${ov.opCommitteeQuorum.observerCount}`,
+            `  운영위원회 정족수: voting=${ov.opCommitteeQuorum.votingCount}, quorum=${ov.opCommitteeQuorum.quorumRequired}, observer=${ov.opCommitteeQuorum.observerCount}`,
           );
         }
         return;
