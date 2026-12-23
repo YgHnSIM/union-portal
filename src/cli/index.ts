@@ -1,9 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runDecisionMcpStdio } from '../decision/mcp-server.js';
-import { startDecisionWorkbenchServer } from '../decision/server.js';
-import type { BriefMode, KgNodeKind } from '../domain/decision-ontology.js';
 import { parseOrganSeatType, summarizeOrganQuorum } from '../domain/organ-governance.js';
 import type {
   AliasMatchMode,
@@ -13,8 +10,6 @@ import type {
 import { type PdfPaperSize, generateDocumentPdf } from '../pdf/generate-pdf.js';
 import { buildInternalReports } from '../reports/build-internal-reports.js';
 import { runPrivacyAudit } from '../services/audit-privacy.js';
-import { pushDecisionToCloud } from '../services/decision-cloud-push.js';
-import { DecisionService } from '../services/decision-service.js';
 import { exportDirectoryMarkdown } from '../services/export-markdown.js';
 import { exportPublicProjection } from '../services/export-public.js';
 import { importLegacyData } from '../services/import-legacy.js';
@@ -45,11 +40,8 @@ import {
   LocalSqliteCommitteeRosterTarget,
   LocalSqliteCounterpartOrgTarget,
 } from '../storage/sqlite/committee-local-target.js';
-import { openDecisionDbConnection } from '../storage/sqlite/decision-repositories.js';
 import { migrateSqlite } from '../storage/sqlite/migrate.js';
 import { SqliteUnionRepositories } from '../storage/sqlite/repositories.js';
-import { LocalWorkRawSource } from '../storage/work-distiller.js';
-import { LocalWorkMdVault } from '../storage/work-md-vault.js';
 import { flagAll, flagOne, parseArgs, requireFlag } from './args.js';
 
 const ROOT = path.resolve(
@@ -100,17 +92,7 @@ function printHelp(): void {
   union validate-site [--ci] [--site <_site>]
   union build-reports [--month YYYY-MM|latest] [--year YYYY] [--out <reports>]
   union pdf <doc_id> [--size A2|A3|A4] [--out <path>] [--site <_site>]
-  union generate-redirects [--out <redirects>] [--base-url <url>]
-  union decision distill [--raw-dir <path>] [--md-dir <path>] [--force]
-  union decision audit-md [--raw-dir <path>] [--md-dir <path>]
-  union decision sync [--md-dir <path>] [--decision-db <path>]
-  union decision status [--md-dir <path>] [--decision-db <path>]
-  union decision query <text> [--case <case_id>] [--kind <kind>] [--redact]
-  union decision brief --case <case_id> [--agenda <id>] [--mode negotiation|letter|hearing|op_committee] [--redact] [--out <path>]
-  union decision push [--url <https://...>] [--secret <token>] [--redact] [--dry-run]
-  union decision serve [--port 8790] [--raw-dir <path>] [--md-dir <path>] [--decision-db <path>]
-  union decision mcp [--raw-dir <path>] [--md-dir <path>] [--decision-db <path>]
-  union decision mcp [--md-dir <path>] [--decision-db <path>]`);
+  union generate-redirects [--out <redirects>] [--base-url <url>]`);
 }
 
 async function main(): Promise<void> {
@@ -217,204 +199,6 @@ async function main(): Promise<void> {
       connLocal.close();
     }
     return;
-  }
-
-  if (cmd === 'decision') {
-    const readEnvKey = (key: string): string | undefined => {
-      const fromEnv = process.env[key]?.trim();
-      if (fromEnv) return fromEnv;
-      const envPath = path.join(ROOT, '.env');
-      if (!fs.existsSync(envPath)) return undefined;
-      for (const line of fs.readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-        const m = line.match(new RegExp(`^\\s*${key}\\s*=\\s*(.+?)\\s*$`));
-        if (m?.[1]) return m[1].replace(/^['"]|['"]$/g, '').trim();
-      }
-      return undefined;
-    };
-
-    const rawDir = flagOne(parsed, 'raw-dir') ?? readEnvKey('WORK_RAW_ROOT') ?? 'G:\\내 드라이브\\Work';
-    const mdDir = flagOne(parsed, 'md-dir') ?? readEnvKey('WORK_MD_ROOT') ?? 'G:\\내 드라이브\\work-md';
-    const decisionDbPath = flagOne(parsed, 'decision-db') ?? path.join(ROOT, 'data', 'local', 'decision.db');
-    const decisionMigDir = path.join(ROOT, 'drizzle', 'decision');
-
-    const decConn = await openDecisionDbConnection(decisionDbPath, decisionMigDir);
-    let unionConn: Awaited<ReturnType<typeof openSqliteConnection>> | null = null;
-    try {
-      // Strictly open union.db read-only if present; NEVER create an empty union.db or run migrations here
-      let readOnlyUnion: ConstructorParameters<typeof DecisionService>[0]['unionRepos'] = null;
-      if (fs.existsSync(dbPath)) {
-        unionConn = await openSqliteConnection(dbPath);
-        const uRepos = new SqliteUnionRepositories(unionConn.db);
-        readOnlyUnion = {
-          units: uRepos.units,
-          organs: uRepos.organs,
-          ledger: uRepos.ledger,
-          links: uRepos.links,
-          people: { getDirectoryBundle: () => uRepos.people.getDirectoryBundle() },
-        };
-      }
-
-      const rawSource = fs.existsSync(rawDir) ? new LocalWorkRawSource(rawDir) : null;
-      const mdVault = new LocalWorkMdVault(mdDir);
-      const contentSource = new FileSystemContentSource(ROOT);
-      const decisionService = new DecisionService({
-        projectRoot: ROOT,
-        decisionRepos: decConn.repos,
-        mdVault,
-        contentSource,
-        rawSource,
-        unionRepos: readOnlyUnion,
-      });
-
-      if (sub === 'distill') {
-        const res = await decisionService.distill({ force: parsed.flags.has('force') });
-        console.log(
-          `원본→MD 정본화 완료: raw=${res.rawFilesScanned}, groups=${res.groupsPlanned}, casesSeeded=${res.casesSeeded}, written=${res.docsWritten}, skippedCurated=${res.docsSkippedCurated}, needsReview=${res.needsReviewCount}, inheritedDates=${res.inheritedConfirmedDates}, ambiguousSha=${res.ambiguousSha256Warnings.length}, renamedOrphans=${res.renamedOrphanMdFiles.length}`,
-        );
-        console.log('  추출 방식 집계:', JSON.stringify(res.byMethod));
-        return;
-      }
-
-      if (sub === 'audit-md') {
-        const report = await decisionService.runFullAudit();
-        const sem = report.semanticAudit;
-        console.log(
-          `MD 볼트 감사(Stage 1): raw=${report.rawFileCount}, docs=${report.vaultDocCount}, cases=${report.caseCount}, curated=${report.curatedDocsCount}, unmapped=${report.unmappedRawPaths.length}, stale=${report.staleRawPaths.length}, invalidDocs=${report.invalidDocs.length}, invalidCases=${report.invalidCases.length}, needsReview=${report.needsReviewDocs.length}`,
-        );
-        console.log(
-          `지식그래프 의미 감사(Stage 2): danglingEdges=${sem.danglingEdges}, frontmatterDateMismatches=${sem.frontmatterDateMismatches}, supersedesCycles=${sem.supersedesCycles}, treatmentScopeViolations=${sem.treatmentScopeViolations}, undatedQueue=${sem.undatedQueueCount}, ambiguousSlots=${sem.ambiguousSlots.length}, complianceGaps=${sem.complianceGapsCount}, staleSuppressed=${sem.staleSuppressedEdgeIds.length}, renamedOrphans=${sem.renamedOrphanMdFiles.length}`,
-        );
-        if (
-          report.invalidDocs.length > 0 ||
-          report.invalidCases.length > 0 ||
-          report.unmappedRawPaths.length > 0 ||
-          report.hasFatalViolations
-        ) {
-          if (report.unmappedRawPaths.length > 0) console.log('  미매핑 원본 수:', report.unmappedRawPaths.length);
-          if (report.invalidDocs.length > 0) console.log('  무효 문서:', report.invalidDocs.slice(0, 10));
-          if (report.invalidCases.length > 0) console.log('  무효 사안:', report.invalidCases.slice(0, 10));
-          process.exitCode = 1;
-        }
-        return;
-      }
-
-      if (sub === 'sync') {
-        const stats = await decisionService.sync();
-        console.log(
-          `지식그래프 동기화 완료: docs=${stats.docsCount}, cases=${stats.casesCount}, nodes=${stats.nodesCount}, edges=${stats.edgesCount}, chunks=${stats.chunksCount}, portalLinked=${stats.portalLinked}, financeLinked=${stats.financeLinked}, undated=${stats.undatedDocsCount ?? 0}, archiveEdges=${stats.archiveEdgesCount ?? 0}, conflicts=${stats.conflictsCount ?? 0}`,
-        );
-        return;
-      }
-
-      if (sub === 'status') {
-        const ov = await decisionService.getOverview();
-        console.log(
-          `의사결정 KG 현황: cases=${ov.cases.length}, unansweredLetters=${ov.alerts.unansweredLetters.length}, actions=${ov.alerts.actions.length}, totalFinanceKrw=${ov.totalFinanceKrw}`,
-        );
-        console.log('  노드 집계:', JSON.stringify(ov.nodeCounts));
-        console.log('  관계 집계:', JSON.stringify(ov.edgeCounts));
-        if (ov.opCommitteeQuorum) {
-          console.log(
-            `  운영위원회 정족수: voting=${ov.opCommitteeQuorum.votingCount}, quorum=${ov.opCommitteeQuorum.quorumRequired}, observer=${ov.opCommitteeQuorum.observerCount}`,
-          );
-        }
-        return;
-      }
-
-      if (sub === 'query') {
-        const q = parsed.positionals[2] ?? flagOne(parsed, 'q') ?? '';
-        if (!q) throw new Error('검색어가 필요합니다: union decision query <검색어>');
-        const res = await decisionService.searchKnowledge({
-          query: q,
-          caseId: flagOne(parsed, 'case'),
-          kind: flagOne(parsed, 'kind') as KgNodeKind | undefined,
-          limit: 15,
-          redactPii: parsed.flags.has('redact'),
-        });
-        console.log(`검색 결과("${q}"): nodes=${res.nodes.length}, chunks=${res.chunks.length}`);
-        for (const n of res.nodes.slice(0, 10)) {
-          console.log(`  [${n.kind}] ${n.nodeId} — ${n.label}`);
-        }
-        for (const c of res.chunks.slice(0, 10)) {
-          console.log(`  [원문 ${c.pageNo ? `p.${c.pageNo}` : 'MD'}] ${c.docNodeId} (${c.headingPath})`);
-        }
-        return;
-      }
-
-      if (sub === 'brief') {
-        const caseId = requireFlag(parsed, 'case');
-        const rawMode = flagOne(parsed, 'mode') ?? 'negotiation';
-        const mode: BriefMode = (rawMode === 'committee' ? 'op_committee' : rawMode) as BriefMode;
-        const outPath = flagOne(parsed, 'out');
-        const brief = await decisionService.generateBrief({
-          caseId,
-          agendaId: flagOne(parsed, 'agenda'),
-          mode,
-          redactPii: parsed.flags.has('redact'),
-          outPath,
-        });
-        if (outPath) {
-          console.log(`브리프 저장 완료: md=${brief.savedMarkdownPath}, html=${brief.savedHtmlPath} (redacted=${brief.redacted})`);
-        } else {
-          console.log(brief.markdown);
-        }
-        return;
-      }
-
-      if (sub === 'push') {
-        const dryRun = parsed.flags.has('dry-run');
-        const redactPii = parsed.flags.has('redact');
-        const baseUrl = flagOne(parsed, 'url') ?? readEnvKey('DECISION_CLOUD_URL') ?? '';
-        const secret = flagOne(parsed, 'secret') ?? readEnvKey('DECISION_SYNC_SECRET') ?? '';
-        const opCommitteeQuorum = await decisionService.getOpCommitteeQuorum();
-        const directoryBundle =
-          redactPii && readOnlyUnion?.people
-            ? await readOnlyUnion.people.getDirectoryBundle()
-            : null;
-        const result = await pushDecisionToCloud({
-          projectRoot: ROOT,
-          decisionRepos: decConn.repos,
-          mdVault,
-          opCommitteeQuorum,
-          baseUrl,
-          secret,
-          redactPii,
-          directoryBundle,
-          dryRun,
-        });
-        console.log(
-          `${result.dryRun ? '[DRY-RUN] ' : ''}클라우드 동기화 완료 (${result.target}): nodes=${result.nodesCount}, edges=${result.edgesCount}, chunks=${result.chunksCount}, docs=${result.docsCount}, changedDocs=${result.changedDocsCount}, skippedDocs=${result.skippedUnchangedDocsCount}, deletedDocs=${result.deletedDocsCount}, requests=${result.requestsSent}, redacted=${result.redacted}`,
-        );
-        return;
-      }
-
-      if (sub === 'serve') {
-        const port = Number(flagOne(parsed, 'port') ?? 8790);
-        const { url } = await startDecisionWorkbenchServer({
-          service: decisionService,
-          projectRoot: ROOT,
-          port,
-        });
-        console.log(`의사결정 상황실 실행 중 (로컬 루프백 전용): ${url}`);
-        console.log(`  원본 폴더: ${rawDir}`);
-        console.log(`  MD 볼트: ${mdDir}`);
-        console.log(`  파생 KG DB: ${decisionDbPath}`);
-        await new Promise<void>(() => {
-          // keep server alive until SIGINT/SIGTERM
-        });
-        return;
-      }
-
-      if (sub === 'mcp') {
-        await runDecisionMcpStdio(decisionService);
-        return;
-      }
-
-      throw new Error(`알 수 없는 decision 하위 명령입니다: ${sub ?? '(없음)'}`);
-    } finally {
-      if (unionConn) unionConn.close();
-      decConn.close();
-    }
   }
 
   const conn = await openSqliteConnection(dbPath);
