@@ -14,10 +14,6 @@ import { parseRoleScope } from '../src/domain/privacy.js';
 import { MemberService } from '../src/services/member-service.js';
 import { syncOperatingCommitteeRoster } from '../src/services/sync-committee.js';
 import { LocalFileStorage } from '../src/storage/blob-storage.js';
-import {
-  migrateLibsql,
-  openLocalSqlite,
-} from '../apps/committee/src/storage/local/libsql-driver.js';
 import { openSqliteConnection } from '../src/storage/sqlite/client.js';
 import { LocalSqliteCommitteeRosterTarget } from '../src/storage/sqlite/committee-local-target.js';
 import { migrateSqlite } from '../src/storage/sqlite/migrate.js';
@@ -26,13 +22,6 @@ import { SqliteUnionRepositories } from '../src/storage/sqlite/repositories.js';
 const MIGRATIONS_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
-  'drizzle',
-);
-const COMMITTEE_MIGRATIONS_DIR = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  '..',
-  'apps',
-  'committee',
   'drizzle',
 );
 
@@ -330,21 +319,42 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
     assert.equal(await verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000600000), false);
 
     // 5. LocalSqliteCommitteeRosterTarget Split-Ownership Upsert preserves existing PIN & soft-deactivates legacy row
-    const cConn = await openLocalSqlite(committeeDbPath);
+    const cConn = await openSqliteConnection(committeeDbPath);
     try {
-      await migrateLibsql(cConn.client, COMMITTEE_MIGRATIONS_DIR);
-      await cConn.client.execute({
-        sql: `INSERT INTO committee_members (id, role_title, unit_code, seat_type, pin_hash, pin_salt, is_active, sort_order, created_at, updated_at)
-              VALUES ('mem_legacy', '구직책', '본부', 'voting', 'legacy_hash', 'legacy_salt', 1, 1, '2026-01-01', '2026-01-01')`,
-        args: [],
-      });
+      await cConn.client.executeMultiple(`
+        CREATE TABLE committee_members (
+          id TEXT PRIMARY KEY,
+          role_title TEXT NOT NULL,
+          unit_code TEXT NOT NULL,
+          pin_hash TEXT NOT NULL,
+          pin_salt TEXT NOT NULL,
+          is_active INTEGER NOT NULL DEFAULT 1,
+          sort_order INTEGER NOT NULL DEFAULT 100,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE app_settings (
+          key TEXT PRIMARY KEY,
+          value_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE audit_events (
+          id TEXT PRIMARY KEY,
+          agenda_id TEXT,
+          actor_id TEXT,
+          event_type TEXT NOT NULL,
+          detail_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO committee_members (id, role_title, unit_code, pin_hash, pin_salt, is_active, sort_order, created_at, updated_at)
+        VALUES ('mem_legacy', '구직책', '본부', 'legacy_hash', 'legacy_salt', 1, 1, '2026-01-01', '2026-01-01');
+      `);
     } finally {
       cConn.close();
     }
 
     const target = new LocalSqliteCommitteeRosterTarget({
       dbPath: committeeDbPath,
-      migrationsDir: COMMITTEE_MIGRATIONS_DIR,
     });
     const firstSync = await syncOperatingCommitteeRoster({
       repos,

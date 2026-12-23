@@ -101,6 +101,30 @@ test('아키텍처 경계: domain은 I/O·DB·상위 계층을 import하지 않�
     !/from\s+['"]node:fs/.test(decisionSyncSrc),
     'src/services/decision-sync.ts 는 node:fs 대신 ContentSource 포트를 사용해야 합니다.',
   );
+
+  // Tracked root src/ and test/ must never import gitignored apps/committee or apps/decision
+  const collectTsFiles = async (dir: string): Promise<string[]> => {
+    const out: string[] = [];
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...(await collectTsFiles(full)));
+      else if (entry.isFile() && entry.name.endsWith('.ts')) out.push(full);
+    }
+    return out;
+  };
+  const trackedTsFiles = [
+    ...(await collectTsFiles(path.join(REPO_ROOT, 'src'))),
+    ...(await collectTsFiles(path.join(REPO_ROOT, 'test'))),
+  ];
+  const forbiddenAppImport = /from\s+['"][^'"]*apps\/(?:committee|decision)\//;
+  for (const file of trackedTsFiles) {
+    const src = await fs.readFile(file, 'utf8');
+    const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
+    assert.ok(
+      !forbiddenAppImport.test(src),
+      `${rel} 는 .gitignore 대상인 apps/committee 또는 apps/decision 을 import할 수 없습니다.`,
+    );
+  }
 });
 
 test('InMemoryContentSource는 파일시스템 없이 buildSiteRouteManifest·getSitemapRoutes·syncDecisionGraph를 구동한다', async () => {

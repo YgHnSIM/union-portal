@@ -28,7 +28,6 @@ import { SqliteUnionRepositories } from '../src/storage/sqlite/repositories.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MIGRATIONS_DIR = path.join(REPO_ROOT, 'drizzle');
-const COMMITTEE_MIGRATIONS_DIR = path.join(REPO_ROOT, 'apps', 'committee', 'drizzle');
 
 test('사측 조직도 도메인: 기본 시드 27노드(수신처 8·부서 18·이사회 1)·순환참조 차단을 검증한다', async () => {
   const seed = await createDefaultPols20260903Seed('2026-09-03T00:00:00.000Z');
@@ -223,7 +222,6 @@ test('사측 조직도 DB 버전관리: 활성 유일성·초안 복제·Diff·�
 
     const localTarget = new LocalSqliteCounterpartOrgTarget({
       dbPath: committeeDbPath,
-      migrationsDir: COMMITTEE_MIGRATIONS_DIR,
     });
     const synced = await syncCounterpartOrgCatalog({
       repos,
