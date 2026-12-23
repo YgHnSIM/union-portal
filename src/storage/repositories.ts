@@ -1,4 +1,9 @@
 import type {
+  CounterpartOrgRevision,
+  CounterpartOrgTransition,
+  CounterpartOrgUnit,
+} from '../domain/counterpart-org.js';
+import type {
   Account,
   DirectoryBundle,
   DocumentLedgerLink,
@@ -95,11 +100,33 @@ export interface OrgansRepository {
   upsertMembership(item: OrganMembership): Promise<void>;
 }
 
+export interface CounterpartOrgRepository {
+  listRevisions(orgCode?: string): Promise<CounterpartOrgRevision[]>;
+  findRevisionById(revisionId: string): Promise<CounterpartOrgRevision | null>;
+  findActiveRevision(orgCode: string): Promise<CounterpartOrgRevision | null>;
+  listUnits(revisionId: string): Promise<CounterpartOrgUnit[]>;
+  saveRevisionWithUnits(
+    revision: CounterpartOrgRevision,
+    units: CounterpartOrgUnit[],
+  ): Promise<void>;
+  activateRevision(
+    revisionId: string,
+    effectiveToForPrev?: string,
+  ): Promise<CounterpartOrgRevision>;
+  listTransitions(filter?: {
+    fromRevisionId?: string;
+    toRevisionId?: string;
+    orgCode?: string;
+  }): Promise<CounterpartOrgTransition[]>;
+  upsertTransition(item: CounterpartOrgTransition): Promise<void>;
+}
+
 export interface UnionRepositories {
   units: UnitsRepository;
   accounts: AccountsRepository;
   people: PeopleRepository;
   organs: OrgansRepository;
+  counterpartOrg: CounterpartOrgRepository;
   privacy: PrivacyRepository;
   ledger: LedgerRepository;
   links: DocumentLinksRepository;

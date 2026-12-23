@@ -2,23 +2,17 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { validateLedgerRecords } from '../domain/accounting.js';
 import {
-  collectPersonEmails,
-  collectPersonNames,
-} from '../domain/person-normalizer.js';
-import {
-  auditDocumentPrivacy,
   computePrivacyHashes,
-  GENERIC_FAMILY_EVENT_RE,
-  maskToken,
-  PERSONAL_EMAIL_RE,
-  PHONE_RE,
-  scanTextWithHashes,
+  formatPrivacyFinding,
+  verifyContentPrivacy,
   type PrivacyFinding,
   type PrivacyHashIndex,
+  type PrivacyVerifierMaterial,
 } from '../domain/privacy.js';
 import {
   publicLedgerToEntries,
   type PublicLedgerJson,
+  type PublicOfficialsJson,
 } from '../domain/public-projection.js';
 import {
   FileSystemContentSource,
@@ -60,6 +54,22 @@ export async function runPrivacyAudit(options: {
     await fs.readFile(path.join(publicDir, 'privacy_hashes.json'), 'utf8'),
   ) as PrivacyHashIndex;
 
+  let officialsJson: PublicOfficialsJson | undefined;
+  try {
+    officialsJson = JSON.parse(
+      await fs.readFile(path.join(publicDir, 'public_officials.json'), 'utf8'),
+    ) as PublicOfficialsJson;
+  } catch {
+    officialsJson = undefined;
+  }
+
+  const verifier: PrivacyVerifierMaterial = {
+    bundle,
+    officialsJson,
+    hashIndex: salt ? hashIndex : undefined,
+    salt: salt ?? undefined,
+  };
+
   // 1. Validate public ledger JSON math & COA
   const publicLedgerErrors: string[] = [];
   const pubLedgerRaw = JSON.parse(
@@ -69,7 +79,7 @@ export async function runPrivacyAudit(options: {
   const mathRes = validateLedgerRecords(pubEntries, accounts);
   publicLedgerErrors.push(...mathRes.errors);
 
-  // 2. Scan data/public/* (excluding public_officials.json where official names are intentional, and privacy_hashes.json)
+  // 2. Scan data/public/* (excluding privacy_hashes.json) via unified verifyContentPrivacy
   const publicPrivacyErrors: string[] = [];
   if (!salt) {
     publicPrivacyErrors.push(
@@ -86,8 +96,9 @@ export async function runPrivacyAudit(options: {
     }
   }
 
-  const forbiddenNames = collectPersonNames(bundle);
-  const forbiddenEmails = collectPersonEmails(bundle);
+  const allowedAllOfficials = new Set(
+    (officialsJson?.officials ?? []).map((o) => o.name).filter(Boolean),
+  );
   const publicFiles = (await fs.readdir(publicDir)).filter((f) =>
     f.endsWith('.json'),
   );
@@ -98,35 +109,16 @@ export async function runPrivacyAudit(options: {
     const text = await fs.readFile(path.join(publicDir, fname), 'utf8');
     publicFilesScanned += 1;
 
-    if (fname !== 'public_officials.json') {
-      for (const name of forbiddenNames) {
-        if (text.includes(name)) {
-          publicPrivacyErrors.push(
-            `${fname}: forbidden name (${maskToken(name)})`,
-          );
-        }
-      }
-      if (salt) {
-        const hashHits = scanTextWithHashes(text, hashIndex, salt);
-        for (const h of hashHits) {
-          publicPrivacyErrors.push(`${fname}: hash match (${h.maskedToken})`);
-        }
-      }
-    }
-
-    for (const em of forbiddenEmails) {
-      if (text.includes(em)) {
-        publicPrivacyErrors.push(`${fname}: email (${maskToken(em)})`);
-      }
-    }
-    for (const m of text.matchAll(PHONE_RE)) {
-      publicPrivacyErrors.push(`${fname}: phone (${maskToken(m[0])})`);
-    }
-    for (const m of text.matchAll(PERSONAL_EMAIL_RE)) {
-      publicPrivacyErrors.push(`${fname}: email pattern (${maskToken(m[0])})`);
-    }
-    for (const m of text.matchAll(GENERIC_FAMILY_EVENT_RE)) {
-      publicPrivacyErrors.push(`${fname}: family event (${maskToken(m[0])})`);
+    const policy =
+      fname === 'public_officials.json'
+        ? { mode: 'allowlist' as const, allowedNames: allowedAllOfficials }
+        : { mode: 'zero_pii' as const };
+    const findings = verifyContentPrivacy(
+      { format: 'text', content: text, policy },
+      verifier,
+    );
+    for (const f of findings) {
+      publicPrivacyErrors.push(formatPrivacyFinding(fname, f));
     }
   }
 
@@ -136,35 +128,32 @@ export async function runPrivacyAudit(options: {
   const graph = contentSource.load();
   const documentFindings: DocumentAuditSummary[] = [];
   let documentsAudited = 0;
+  const bundleOnlyVerifier: PrivacyVerifierMaterial = { bundle };
 
   for (const doc of graph.documents) {
     if (doc.workflow.visibility === 'internal_only') continue;
     documentsAudited += 1;
 
-    const auditOpts = {
-      eventOn: doc.dates.eventOn ?? doc.dates.publishedOn,
-      category: doc.category,
+    const policy = {
+      mode: 'tiered_public_activity' as const,
+      refDate: doc.dates.eventOn ?? doc.dates.publishedOn,
       allowHistoricalOfficials:
         !doc.dates.eventOn && doc.topicIds.includes('union-history'),
     };
     const combinedFindings: PrivacyFinding[] = [];
 
     // Audit title & summary metadata for non-internal documents
-    const metaFindings = auditDocumentPrivacy(
-      { ...auditOpts, isHtml: false },
-      `${doc.title}\n${doc.summary}`,
-      bundle,
+    const metaFindings = verifyContentPrivacy(
+      { format: 'text', content: `${doc.title}\n${doc.summary}`, policy },
+      bundleOnlyVerifier,
     ).map((f) => ({ ...f, line: 0, section: 'metadata' }));
     combinedFindings.push(...metaFindings);
 
-    const srcPath = graph.sourcePathsById.get(doc.id);
-    if (srcPath) {
-      const rawText = await fs.readFile(srcPath, 'utf8');
-      const isHtml = srcPath.endsWith('.html');
-      const bodyFindings = auditDocumentPrivacy(
-        { ...auditOpts, isHtml },
-        rawText,
-        bundle,
+    const docSrc = contentSource.readDocumentSource(doc.id, graph);
+    if (docSrc) {
+      const bodyFindings = verifyContentPrivacy(
+        { format: docSrc.format, content: docSrc.content, policy },
+        bundleOnlyVerifier,
       );
       combinedFindings.push(...bodyFindings);
     }
@@ -172,9 +161,7 @@ export async function runPrivacyAudit(options: {
     if (combinedFindings.length > 0) {
       documentFindings.push({
         docId: doc.id,
-        file: srcPath
-          ? path.relative(projectRoot, srcPath).replace(/\\/g, '/')
-          : '_source/catalog.json',
+        file: docSrc ? docSrc.relLabel : '_source/catalog.json',
         category: doc.category,
         visibility: doc.workflow.visibility,
         findings: combinedFindings,
@@ -189,9 +176,9 @@ export async function runPrivacyAudit(options: {
     if (parentDoc?.workflow.visibility === 'internal_only') continue;
     documentsAudited += 1;
 
-    const auditOpts = {
-      eventOn: parentDoc?.dates.eventOn ?? parentDoc?.dates.publishedOn ?? null,
-      category: 'knowledge',
+    const policy = {
+      mode: 'tiered_public_activity' as const,
+      refDate: parentDoc?.dates.eventOn ?? parentDoc?.dates.publishedOn ?? null,
       allowHistoricalOfficials: false,
     };
 
@@ -222,15 +209,13 @@ export async function runPrivacyAudit(options: {
       );
     }
 
-    const metaFindings = auditDocumentPrivacy(
-      { ...auditOpts, isHtml: false },
-      metaChunks.join('\n'),
-      bundle,
+    const metaFindings = verifyContentPrivacy(
+      { format: 'text', content: metaChunks.join('\n'), policy },
+      bundleOnlyVerifier,
     ).map((f) => ({ ...f, line: 0, section: 'study-manifest' }));
-    const bodyFindings = auditDocumentPrivacy(
-      { ...auditOpts, isHtml: true },
-      guide.bodyHtml,
-      bundle,
+    const bodyFindings = verifyContentPrivacy(
+      { format: 'html', content: guide.bodyHtml, policy },
+      bundleOnlyVerifier,
     );
     const combinedFindings = [...metaFindings, ...bodyFindings];
 
@@ -246,29 +231,42 @@ export async function runPrivacyAudit(options: {
   }
 
   // 4. Audit union bylaws & revision sources strictly (zero PII allowed)
-  const zeroOfficialBundle = { ...bundle, roles: [] };
-  const unionZeroPiiFiles: Array<{ rel: string; docId: string; visibility: string }> = [
-    { rel: '_source/union/bylaws.md', docId: 'union:bylaws', visibility: 'public' },
-    { rel: '_source/union/bylaws-law.json', docId: 'union:bylaws-law', visibility: 'unlisted' },
+  const bylawsSuite = contentSource.loadBylawsSuite();
+  const unionZeroPiiItems: Array<{
+    rel: string;
+    docId: string;
+    visibility: string;
+    format: 'markdown' | 'text';
+    rawText: string | null;
+  }> = [
+    {
+      rel: '_source/union/bylaws.md',
+      docId: 'union:bylaws',
+      visibility: 'public',
+      format: 'markdown',
+      rawText: bylawsSuite.bylawsRaw,
+    },
+    {
+      rel: '_source/union/bylaws-law.json',
+      docId: 'union:bylaws-law',
+      visibility: 'unlisted',
+      format: 'text',
+      rawText: bylawsSuite.bylawsLawRaw,
+    },
     {
       rel: '_source/union/bylaws-revision.json',
       docId: 'union:bylaws-revision',
       visibility: 'unlisted',
+      format: 'text',
+      rawText: bylawsSuite.bylawsRevisionRaw,
     },
   ];
-  for (const item of unionZeroPiiFiles) {
-    const absFile = path.join(projectRoot, ...item.rel.split('/'));
-    let rawText: string;
-    try {
-      rawText = await fs.readFile(absFile, 'utf8');
-    } catch {
-      continue;
-    }
+  for (const item of unionZeroPiiItems) {
+    if (item.rawText === null) continue;
     documentsAudited += 1;
-    const findings = auditDocumentPrivacy(
-      { category: 'union', isHtml: false, allowHistoricalOfficials: false },
-      rawText,
-      zeroOfficialBundle,
+    const findings = verifyContentPrivacy(
+      { format: item.format, content: item.rawText, policy: { mode: 'zero_pii' } },
+      bundleOnlyVerifier,
     );
     if (findings.length > 0) {
       documentFindings.push({
@@ -282,29 +280,17 @@ export async function runPrivacyAudit(options: {
   }
 
   // 5. Audit standalone precedent HTML pages (_source/precedents/*.html) strictly (zero PII allowed)
-  const precedentsDir = path.join(projectRoot, '_source', 'precedents');
-  let precedentFiles: string[] = [];
-  try {
-    precedentFiles = (await fs.readdir(precedentsDir, { withFileTypes: true }))
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.html'))
-      .map((entry) => entry.name)
-      .sort((a, b) => a.localeCompare(b, 'en'));
-  } catch {
-    precedentFiles = [];
-  }
-  for (const fname of precedentFiles) {
-    const absFile = path.join(precedentsDir, fname);
-    const rawText = await fs.readFile(absFile, 'utf8');
+  const precedents = contentSource.loadStandalonePrecedents();
+  for (const item of precedents) {
     documentsAudited += 1;
-    const findings = auditDocumentPrivacy(
-      { category: 'precedent', isHtml: true, allowHistoricalOfficials: false },
-      rawText,
-      zeroOfficialBundle,
+    const findings = verifyContentPrivacy(
+      { format: 'html', content: item.html, policy: { mode: 'zero_pii' } },
+      bundleOnlyVerifier,
     );
     if (findings.length > 0) {
       documentFindings.push({
-        docId: `precedent:${fname.slice(0, -'.html'.length)}`,
-        file: `_source/precedents/${fname}`,
+        docId: `precedent:${item.slug}`,
+        file: item.relPath,
         category: 'precedent',
         visibility: 'unlisted',
         findings,

@@ -1,5 +1,9 @@
 import {
+  buildMonthlyBalanceSeries,
+  computePeriodBalanceSnapshot,
   summarizeAnnualCoa,
+  summarizeDuesAndGrants,
+  summarizeExpenses,
   summarizePeriod,
 } from '../../domain/accounting.js';
 import type { BranchSettlement } from '../../domain/branch-settlement.js';
@@ -550,31 +554,28 @@ export function buildAccountingPages(
     const ym = months[idx]!;
     const route = `accounting/reports/monthly/${ym}.html`;
     const prefix = computePrefixForRoute(route);
-    const priorBal = entries
-      .filter((r) => r.ym < ym)
-      .reduce((acc, r) => acc + r.inc - r.exp, 0);
-    const curr = entries.filter((r) => r.ym === ym);
-    const cs = summarizePeriod(curr);
-    const endBal = priorBal + cs.op + cs.net;
+    const snap = computePeriodBalanceSnapshot(
+      entries,
+      (r) => r.ym === ym,
+      (r) => r.ym < ym,
+    );
+    const priorBal = snap.priorBalance;
+    const curr = snap.records;
+    const cs = snap.summary;
+    const endBal = snap.closingBalance;
     const recentYms = months.slice(Math.max(0, idx - 2), idx + 1);
 
-    let runB = entries
-      .filter((r) => r.ym < (recentYms[0] ?? ym))
-      .reduce((acc, r) => acc + r.inc - r.exp, 0);
-    const recentRows = recentYms
-      .map((ry) => {
-        const ms = summarizePeriod(entries.filter((r) => r.ym === ry));
-        const opM = runB + ms.op;
-        const endM = opM + ms.net;
-        runB = endM;
-        const cls = ry === ym ? ' class="subtot"' : '';
-        return `<tr${cls}><th scope="row">${escapeHtml(ry)}</th>
-          <td class="num" data-label="기초잔액">${fmtWon(opM)}</td>
+    const recentRows = buildMonthlyBalanceSeries(entries, recentYms)
+      .map((pt) => {
+        const ms = pt.summary;
+        const cls = pt.key === ym ? ' class="subtot"' : '';
+        return `<tr${cls}><th scope="row">${escapeHtml(pt.key)}</th>
+          <td class="num" data-label="기초잔액">${fmtWon(pt.openingBalance)}</td>
           <td class="num" data-label="조합 수입">${fmtWon(ms.inc)}</td>
           <td class="num" data-label="사업 지출">${fmtWon(ms.exp)}</td>
           <td class="num" data-label="지부 교부·정산">${fmtWon(ms.trNet)}</td>
           <td class="num" data-label="이월 조정">${fmtWon(ms.adj)}</td>
-          <td class="num" data-label="기말잔액">${fmtWon(endM)}</td></tr>`;
+          <td class="num" data-label="기말잔액">${fmtWon(pt.closingBalance)}</td></tr>`;
       })
       .join('\n');
 
@@ -708,78 +709,59 @@ export function buildAccountingPages(
     const targetYear = years[idx]!;
     const route = `accounting/reports/annual/${targetYear}.html`;
     const prefix = computePrefixForRoute(route);
-    const yRecs = entries.filter((r) => r.year === targetYear);
-    const priorBal = entries
-      .filter((r) => r.year < targetYear)
-      .reduce((acc, r) => acc + r.inc - r.exp, 0);
-    const cs = summarizePeriod(yRecs);
-    const opBal = priorBal + cs.op;
-    const endBal = opBal + cs.net;
+    const yearSnap = computePeriodBalanceSnapshot(
+      entries,
+      (r) => r.year === targetYear,
+      (r) => r.year < targetYear,
+    );
+    const yRecs = yearSnap.records;
+    const priorBal = yearSnap.priorBalance;
+    const cs = yearSnap.summary;
+    const opBal = yearSnap.openingBalance;
+    const endBal = yearSnap.closingBalance;
     const prevYear = targetYear - 1;
     const prevRecs = entries.filter((r) => r.year === prevYear);
     const ps = prevRecs.length > 0 ? summarizePeriod(prevRecs) : undefined;
 
     // Chart datasets (matched to Dashboard palette & visualization types)
     const yMonths = [...new Set(yRecs.map((r) => r.ym).filter(Boolean))].sort();
-    let runBal = priorBal;
-    const flowPoints = yMonths.map((ym) => {
-      const mRecs = yRecs.filter((r) => r.ym === ym);
-      const s = summarizePeriod(mRecs);
-      runBal += s.op + s.net;
-      return {
-        label: `${Number(ym.slice(5, 7))}월`,
-        inc: s.inc,
-        exp: s.exp,
-        endBal: runBal,
-      };
-    });
+    const ySeries = buildMonthlyBalanceSeries(yRecs, yMonths, priorBal);
+    const flowPoints = ySeries.map((pt) => ({
+      label: `${Number(pt.key.slice(5, 7))}월`,
+      inc: pt.summary.inc,
+      exp: pt.summary.exp,
+      endBal: pt.closingBalance,
+    }));
 
-    const gwanMap = new Map<string, number>();
-    const mokMap = new Map<string, number>();
-    const mokGwanMap = new Map<string, string>();
-    const etMap = new Map<string, number>();
-    for (const r of yRecs) {
-      if (r.gubun !== '지출') continue;
-      gwanMap.set(r.gwan, (gwanMap.get(r.gwan) ?? 0) + r.exp);
-      mokMap.set(r.mok, (mokMap.get(r.mok) ?? 0) + r.exp);
-      if (!mokGwanMap.has(r.mok) && r.gwan) {
-        mokGwanMap.set(r.mok, r.gwan);
-      }
-      if (r.expType) {
-        etMap.set(r.expType, (etMap.get(r.expType) ?? 0) + r.exp);
-      }
-    }
-    const totExpDenom = cs.exp || 1;
-    const gwanRanked = [...gwanMap.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+    const expBreakdown = summarizeExpenses(yRecs, {
+      mokLabelStyle: 'mok_only',
+      topMokLimit: 10,
+    });
     const gwanColorMap = new Map(
-      gwanRanked.map(([gwan], i) => [gwan, CHART_PALETTE_CSS[i % CHART_PALETTE_CSS.length]!]),
+      expBreakdown.byGwan.map((it, i) => [
+        it.label,
+        CHART_PALETTE_CSS[i % CHART_PALETTE_CSS.length]!,
+      ]),
     );
-    const gwanItems = gwanRanked.map(([label, value], i) => ({
-      label,
-      value,
-      pct: (value / totExpDenom) * 100,
+    const gwanItems = expBreakdown.byGwan.map((it, i) => ({
+      label: it.label,
+      value: it.amount,
+      pct: it.pct,
       color: CHART_PALETTE_CSS[i % CHART_PALETTE_CSS.length]!,
     }));
 
-    const mokRanked = [...mokMap.entries()]
-      .filter(([, v]) => v > 0)
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10);
-    const mokItems = mokRanked.map(([label, value]) => ({
-      label,
-      value,
-      color: gwanColorMap.get(mokGwanMap.get(label) ?? '') ?? CHART_PALETTE_CSS[0],
+    const mokItems = expBreakdown.byMok.map((it) => ({
+      label: it.label,
+      value: it.amount,
+      color: gwanColorMap.get(it.gwan ?? '') ?? CHART_PALETTE_CSS[0],
     }));
 
-    const etItems = [...etMap.entries()]
-      .filter(([, v]) => v > 0)
-      .sort((a, b) => b[1] - a[1])
-      .map(([label, value], i) => ({
-        label,
-        value,
-        pct: (value / totExpDenom) * 100,
-        color: CHART_PALETTE_CSS[i % CHART_PALETTE_CSS.length]!,
-      }));
+    const etItems = expBreakdown.byExpType.map((it, i) => ({
+      label: it.label,
+      value: it.amount,
+      pct: it.pct,
+      color: CHART_PALETTE_CSS[i % CHART_PALETTE_CSS.length]!,
+    }));
 
     const svgMonthly = renderMonthlyFlowSvg(
       flowPoints,
@@ -792,19 +774,13 @@ export function buildAccountingPages(
       { hideTitle: true },
     );
 
-    const duesGrantGroups = yMonths.map((ym) => {
-      const mRecs = yRecs.filter((r) => r.ym === ym);
-      const dues = mRecs
-        .filter((r) => r.gwan === '조합비수입')
-        .reduce((acc, r) => acc + r.inc, 0);
-      const grants = mRecs
-        .filter((r) => r.mok === '지부 교부금')
-        .reduce((acc, r) => acc + r.exp, 0);
+    const duesGrantGroups = ySeries.map((pt) => {
+      const dg = summarizeDuesAndGrants(pt.records);
       return {
-        label: `${Number(ym.slice(5, 7))}월`,
+        label: `${Number(pt.key.slice(5, 7))}월`,
         series: [
-          { name: '정기조합비 수입', value: dues, color: 'var(--chart-cobalt, #516db2)' },
-          { name: '지부 교부금', value: grants, color: 'var(--chart-grant, #c48823)' },
+          { name: '정기조합비 수입', value: dg.dues, color: 'var(--chart-cobalt, #516db2)' },
+          { name: '지부 교부금', value: dg.grants, color: 'var(--chart-grant, #c48823)' },
         ],
       };
     });
@@ -860,7 +836,7 @@ export function buildAccountingPages(
       : `<span class="readout-key">표시할 데이터가 없습니다</span>`;
 
     // Card 2: TOP 10 Gwan legend + default readout
-    const usedTopGwans = new Set(mokRanked.map(([mok]) => mokGwanMap.get(mok)).filter(Boolean));
+    const usedTopGwans = new Set(expBreakdown.byMok.map((it) => it.gwan).filter(Boolean));
     const topMokLegendHtml = [...gwanColorMap.entries()]
       .filter(([g]) => usedTopGwans.has(g))
       .map(
@@ -868,12 +844,12 @@ export function buildAccountingPages(
           `<span class="top-mok-pill"><span class="waffle-swatch" style="--cell-color:${escapeAttr(col)}" aria-hidden="true"></span>${escapeHtml(g)}</span>`,
       )
       .join('');
-    const topMokDefaultReadout = mokRanked[0]
+    const topMokDefaultReadout = expBreakdown.byMok[0]
       ? (() => {
-          const [lbl, val] = mokRanked[0]!;
-          const gwan = mokGwanMap.get(lbl) ?? '지출액';
+          const first = expBreakdown.byMok[0]!;
+          const gwan = first.gwan ?? '지출액';
           const col = gwanColorMap.get(gwan) ?? CHART_PALETTE_CSS[0];
-          return `<span class="readout-key">1위 · ${escapeHtml(lbl)}</span><span class="readout-items" data-count="1"><span class="readout-item" style="--swatch-color:${escapeAttr(col)}"><span class="readout-label">${escapeHtml(gwan)}</span><b class="readout-val">${fmtWon(val)}원</b></span></span>`;
+          return `<span class="readout-key">1위 · ${escapeHtml(first.label)}</span><span class="readout-items" data-count="1"><span class="readout-item" style="--swatch-color:${escapeAttr(col)}"><span class="readout-label">${escapeHtml(gwan)}</span><b class="readout-val">${fmtWon(first.amount)}원</b></span></span>`;
         })()
       : `<span class="readout-key">표시할 데이터가 없습니다</span>`;
 
@@ -911,12 +887,7 @@ export function buildAccountingPages(
       : `<span class="readout-key">표시할 데이터가 없습니다</span>`;
 
     // Card 4: Dues vs Grant annual totals readout
-    const totalDues = yRecs
-      .filter((r) => r.gwan === '조합비수입')
-      .reduce((acc, r) => acc + r.inc, 0);
-    const totalGrants = yRecs
-      .filter((r) => r.mok === '지부 교부금')
-      .reduce((acc, r) => acc + r.exp, 0);
+    const { dues: totalDues, grants: totalGrants } = summarizeDuesAndGrants(yRecs);
     const duesGrantReadout = `<span class="readout-key">${targetYear}년 합계</span><span class="readout-items" data-count="2"><span class="readout-item" style="--swatch-color:var(--chart-cobalt, #516db2)"><span class="readout-label">조합비</span><b class="readout-val">${fmtWon(totalDues)}원</b></span><span class="readout-item" style="--swatch-color:var(--chart-grant, #c48823)"><span class="readout-label">교부금</span><b class="readout-val">${fmtWon(totalGrants)}원</b></span></span>`;
     const monthlyReadout = `<span class="readout-key">${targetYear}년 총괄</span><span class="readout-items" data-count="3"><span class="readout-item" style="--swatch-color:var(--chart-income, #39793c)"><span class="readout-label">수입</span><b class="readout-val">${fmtWon(cs.inc)}원</b></span><span class="readout-item" style="--swatch-color:var(--chart-expense, #b3392b)"><span class="readout-label">지출</span><b class="readout-val">${fmtWon(cs.exp)}원</b></span><span class="readout-item" style="--swatch-color:var(--chart-cobalt, #516db2)"><span class="readout-label">기말잔액</span><b class="readout-val">${fmtWon(endBal)}원</b></span></span>`;
 
@@ -1183,7 +1154,6 @@ export function buildAccountingPages(
       })
       .join('\n');
 
-    let runningBal = 0;
     const monthInfo = new Map<
       string,
       {
@@ -1193,18 +1163,14 @@ export function buildAccountingPages(
         topMok?: [string, number];
       }
     >();
-    for (const ym of months) {
-      const mr = entries.filter((r) => r.ym === ym);
-      const ms = summarizePeriod(mr);
-      runningBal += ms.op + ms.net;
-      const expByMok = new Map<string, number>();
-      for (const r of mr) {
-        if (r.gubun === '지출') {
-          expByMok.set(r.mok, (expByMok.get(r.mok) ?? 0) + r.exp);
-        }
-      }
-      const topMok = [...expByMok.entries()].sort((a, b) => b[1] - a[1])[0];
-      monthInfo.set(ym, { sum: ms, count: mr.length, endBal: runningBal, topMok });
+    for (const pt of buildMonthlyBalanceSeries(entries, months)) {
+      const top = summarizeExpenses(pt.records, { topMokLimit: 1 }).byMok[0];
+      monthInfo.set(pt.key, {
+        sum: pt.summary,
+        count: pt.count,
+        endBal: pt.closingBalance,
+        topMok: top ? [top.label, top.amount] : undefined,
+      });
     }
 
     const primaryChips: string[] = [];

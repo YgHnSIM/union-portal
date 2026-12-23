@@ -3,9 +3,9 @@
  * to the private Cloudflare Pages + D1 decision workbench (apps/decision).
  * Depends strictly on abstract ports (no sqlite/drizzle/libsql imports).
  */
-import { createHmac } from 'node:crypto';
 import { redactDecisionText, type OpCommitteeQuorumInfo } from '../domain/decision-engine.js';
 import type { KgChunk, KgNode, VaultDocRecord } from '../domain/decision-ontology.js';
+import { signTimestampedSyncPayload } from '../domain/sync-auth.js';
 import type { DirectoryBundle } from '../domain/types.js';
 import type {
   DecisionRepositories,
@@ -25,14 +25,12 @@ export interface CloudPushResult {
   opCommitteeQuorum: OpCommitteeQuorumInfo | null;
 }
 
-export function signDecisionSyncPayload(
+export async function signDecisionSyncPayload(
   secret: string,
   timestampMs: string,
   rawBody: string,
-): string {
-  return createHmac('sha256', secret)
-    .update(`${timestampMs}.${rawBody}`)
-    .digest('hex');
+): Promise<string> {
+  return signTimestampedSyncPayload(secret, timestampMs, rawBody);
 }
 
 function splitByCount<T>(items: T[], size: number): T[][] {
@@ -152,7 +150,7 @@ export async function pushDecisionToCloud(options: {
   const postSigned = async (endpoint: string, payload: unknown): Promise<Record<string, unknown>> => {
     const rawBody = JSON.stringify(payload);
     const timestampMs = String(Date.now());
-    const signature = signDecisionSyncPayload(secret, timestampMs, rawBody);
+    const signature = await signDecisionSyncPayload(secret, timestampMs, rawBody);
     const res = await fetchImpl(`${cleanBase}${endpoint}`, {
       method: 'POST',
       headers: {

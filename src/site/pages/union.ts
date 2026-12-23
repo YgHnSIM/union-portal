@@ -1,3 +1,4 @@
+import { formatRoleScopeLabel } from '../../domain/organ-governance.js';
 import {
   isActiveUnionOfficialForPortal,
   type OrgSummaryJson,
@@ -54,14 +55,6 @@ export function buildUnionPages(
         (a.sortOrder ?? 100) - (b.sortOrder ?? 100) ||
         a.roleId.localeCompare(b.roleId),
     );
-
-  const scopeLabelMap: Record<string, string> = {
-    executive: '집행부',
-    branch_head: '지부장',
-    auditor: '감사',
-    special_committee: '특별위원회',
-    committee: '특별위원회',
-  };
 
   const displayUnits = orgSummary.units.filter(
     (u) => u.code !== 'HQ' || u.activeCount > 0,
@@ -122,7 +115,7 @@ export function buildUnionPages(
 
   const officialCards = activeOfficials
     .map((o) => {
-      const scopeTag = o.roleScope ? scopeLabelMap[o.roleScope] ?? '임원' : '임원';
+      const scopeTag = o.roleScope ? formatRoleScopeLabel(o.roleScope, '임원') : '임원';
       const headerParts = [o.termLabel, scopeTag].filter(Boolean).join(' · ');
       const affiliation = o.memberUnitName || (o.kind === 'external' ? o.org : '');
       const affiliationParts = [

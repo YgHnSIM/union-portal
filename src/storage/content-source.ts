@@ -6,6 +6,12 @@ import {
   validateBranchSettlements,
 } from '../domain/branch-settlement.js';
 import {
+  type BylawsLawDocument,
+  type BylawsRevisionDocument,
+  type BylawsSuiteData,
+  parseBylawsMarkdown,
+} from '../domain/bylaws.js';
+import {
   buildContentGraphFromSnapshot,
   type ContentGraph,
   ContentGraphValidationError,
@@ -16,6 +22,21 @@ import {
   validateStudyGuideEntry,
 } from '../domain/study-guide.js';
 import type { Account, Unit } from '../domain/types.js';
+
+export interface DocumentSourcePayload {
+  docId: string;
+  content: string;
+  format: 'html' | 'markdown';
+  relLabel: string;
+}
+
+export interface StandalonePrecedentItem {
+  slug: string;
+  filename: string;
+  route: string;
+  relPath: string;
+  html: string;
+}
 
 export interface ContentSource {
   validate(): { success: boolean; data?: ContentGraph; errors: string[] };
@@ -28,6 +49,9 @@ export interface ContentSource {
     warnings: string[];
   };
   loadStudyGuides(graph?: ContentGraph): StudyGuideSourceItem[];
+  readDocumentSource(docId: string, graph?: ContentGraph): DocumentSourcePayload | null;
+  loadBylawsSuite(): BylawsSuiteData;
+  loadStandalonePrecedents(): StandalonePrecedentItem[];
 }
 
 function readText(filePath: string): string {
@@ -307,10 +331,7 @@ export class FileSystemContentSource implements ContentSource {
         typeof (manifestRaw as Record<string, unknown>).parentKnowledgeId === 'string'
       ) {
         const parentId = (manifestRaw as Record<string, unknown>).parentKnowledgeId as string;
-        const parentSrcPath = graph.sourcePathsById.get(parentId);
-        if (parentSrcPath && fs.existsSync(parentSrcPath)) {
-          parentHtml = readText(parentSrcPath);
-        }
+        parentHtml = this.readDocumentSource(parentId, graph)?.content;
       }
 
       const result = validateStudyGuideEntry({
@@ -358,6 +379,139 @@ export class FileSystemContentSource implements ContentSource {
       throw new Error(`학습자료 검증 실패:\n${result.errors.join('\n')}`);
     }
     return result.data;
+  }
+
+  readDocumentSource(docId: string, graph?: ContentGraph): DocumentSourcePayload | null {
+    const activeGraph = graph ?? this.load();
+    const srcPath = activeGraph.sourcePathsById.get(docId);
+    if (!srcPath || !fs.existsSync(srcPath)) return null;
+    return {
+      docId,
+      content: readText(srcPath),
+      format: srcPath.endsWith('.html') ? 'html' : 'markdown',
+      relLabel: relativePosix(this.absRoot, srcPath),
+    };
+  }
+
+  loadBylawsSuite(): BylawsSuiteData {
+    const unionDir = path.join(this.absRoot, '_source', 'union');
+    const bylawsPath = path.join(unionDir, 'bylaws.md');
+    const bylawsLawPath = path.join(unionDir, 'bylaws-law.json');
+    const bylawsRevisionPath = path.join(unionDir, 'bylaws-revision.json');
+
+    const bylawsRaw = fs.existsSync(bylawsPath) ? readText(bylawsPath) : null;
+    const bylawsLawRaw = fs.existsSync(bylawsLawPath) ? readText(bylawsLawPath) : null;
+    const bylawsRevisionRaw = fs.existsSync(bylawsRevisionPath)
+      ? readText(bylawsRevisionPath)
+      : null;
+
+    return {
+      bylaws: bylawsRaw !== null ? parseBylawsMarkdown(bylawsRaw) : null,
+      bylawsRaw,
+      bylawsLaw:
+        bylawsLawRaw !== null ? (JSON.parse(bylawsLawRaw) as BylawsLawDocument) : null,
+      bylawsLawRaw,
+      bylawsRevision:
+        bylawsRevisionRaw !== null
+          ? (JSON.parse(bylawsRevisionRaw) as BylawsRevisionDocument)
+          : null,
+      bylawsRevisionRaw,
+    };
+  }
+
+  loadStandalonePrecedents(): StandalonePrecedentItem[] {
+    const srcDir = path.join(this.absRoot, '_source', 'precedents');
+    if (!fs.existsSync(srcDir)) return [];
+
+    return fs
+      .readdirSync(srcDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.html'))
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b, 'en'))
+      .map((filename) => ({
+        slug: filename.slice(0, -'.html'.length),
+        filename,
+        route: `archive/precedents/${filename}`,
+        relPath: `_source/precedents/${filename}`,
+        html: readText(path.join(srcDir, filename)),
+      }));
+  }
+}
+
+export interface InMemoryContentSourceOptions {
+  graph: ContentGraph;
+  branchSettlements?: BranchSettlement[];
+  studyGuides?: StudyGuideSourceItem[];
+  documentSources?: Record<string, DocumentSourcePayload> | Map<string, DocumentSourcePayload>;
+  bylawsSuite?: Partial<BylawsSuiteData>;
+  precedents?: StandalonePrecedentItem[];
+}
+
+export class InMemoryContentSource implements ContentSource {
+  private readonly graph: ContentGraph;
+  private readonly branchSettlements: BranchSettlement[];
+  private readonly studyGuides: StudyGuideSourceItem[];
+  private readonly documentSources: Map<string, DocumentSourcePayload>;
+  private readonly bylawsSuite: BylawsSuiteData;
+  private readonly precedents: StandalonePrecedentItem[];
+
+  constructor(options: InMemoryContentSourceOptions) {
+    this.graph = options.graph;
+    this.branchSettlements = [...(options.branchSettlements ?? [])];
+    this.studyGuides = [...(options.studyGuides ?? [])];
+    this.documentSources =
+      options.documentSources instanceof Map
+        ? new Map(options.documentSources)
+        : new Map(Object.entries(options.documentSources ?? {}));
+    const rawBylaws = options.bylawsSuite?.bylawsRaw ?? null;
+    this.bylawsSuite = {
+      bylaws:
+        options.bylawsSuite?.bylaws ??
+        (rawBylaws !== null ? parseBylawsMarkdown(rawBylaws) : null),
+      bylawsRaw: rawBylaws,
+      bylawsLaw: options.bylawsSuite?.bylawsLaw ?? null,
+      bylawsLawRaw: options.bylawsSuite?.bylawsLawRaw ?? null,
+      bylawsRevision: options.bylawsSuite?.bylawsRevision ?? null,
+      bylawsRevisionRaw: options.bylawsSuite?.bylawsRevisionRaw ?? null,
+    };
+    this.precedents = [...(options.precedents ?? [])];
+  }
+
+  validate(): { success: boolean; data?: ContentGraph; errors: string[] } {
+    return { success: true, data: this.graph, errors: [] };
+  }
+
+  load(): ContentGraph {
+    return this.graph;
+  }
+
+  loadBranchSettlements(): BranchSettlement[] {
+    return this.branchSettlements;
+  }
+
+  validateStudyGuides(): {
+    success: boolean;
+    data: StudyGuideSourceItem[];
+    errors: string[];
+    warnings: string[];
+  } {
+    return { success: true, data: this.studyGuides, errors: [], warnings: [] };
+  }
+
+  loadStudyGuides(): StudyGuideSourceItem[] {
+    return this.studyGuides;
+  }
+
+  readDocumentSource(docId: string): DocumentSourcePayload | null {
+    return this.documentSources.get(docId) ?? null;
+  }
+
+  loadBylawsSuite(): BylawsSuiteData {
+    return this.bylawsSuite;
+  }
+
+  loadStandalonePrecedents(): StandalonePrecedentItem[] {
+    return this.precedents;
   }
 }
 

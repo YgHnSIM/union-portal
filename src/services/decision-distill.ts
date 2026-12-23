@@ -9,7 +9,7 @@ import {
   buildDocMetadata,
   isIgnorableRawAsset,
   planDistillationGroups,
-} from '../domain/decision-markdown.js';
+} from '../domain/decision-distill.js';
 import {
   validateCaseDossierFrontmatter,
   validateWorkDocFrontmatter,

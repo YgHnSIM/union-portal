@@ -1,4 +1,13 @@
-import { and, asc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm';
+import type {
+  CounterpartOrgNodeKind,
+  CounterpartOrgRecipientRole,
+  CounterpartOrgRevision,
+  CounterpartOrgRevisionStatus,
+  CounterpartOrgTransition,
+  CounterpartOrgTransitionType,
+  CounterpartOrgUnit,
+} from '../../domain/counterpart-org.js';
 import { assertValidRoleDisclosure } from '../../domain/privacy.js';
 import type {
   Account,
@@ -28,6 +37,7 @@ import type {
 } from '../../domain/types.js';
 import type {
   AccountsRepository,
+  CounterpartOrgRepository,
   DocumentLinksRepository,
   LedgerRepository,
   OrgansRepository,
@@ -40,6 +50,9 @@ import type {
 import type { SqliteOrmDb } from './client.js';
 import {
   accounts,
+  counterpartOrgRevisions,
+  counterpartOrgTransitions,
+  counterpartOrgUnits,
   documentLedgerLinks,
   externalProfiles,
   ledgerEntries,
@@ -1126,11 +1139,250 @@ class SqliteSyncMetadataRepository implements SyncMetadataRepository {
   }
 }
 
+class SqliteCounterpartOrgRepository implements CounterpartOrgRepository {
+  constructor(private readonly exec: QueryExecutor) {}
+
+  private mapRevision(r: typeof counterpartOrgRevisions.$inferSelect): CounterpartOrgRevision {
+    return {
+      revisionId: r.revisionId,
+      orgCode: r.orgCode,
+      orgName: r.orgName,
+      versionLabel: r.versionLabel,
+      effectiveFrom: r.effectiveFrom,
+      effectiveTo: r.effectiveTo ?? null,
+      status: r.status as CounterpartOrgRevisionStatus,
+      regulationRef: r.regulationRef,
+      changeSummary: r.changeSummary,
+      snapshotHash: r.snapshotHash,
+      createdAt: r.createdAt,
+    };
+  }
+
+  private mapUnit(r: typeof counterpartOrgUnits.$inferSelect): CounterpartOrgUnit {
+    return {
+      revisionId: r.revisionId,
+      unitKey: r.unitKey,
+      parentKey: r.parentKey ?? null,
+      nodeKind: r.nodeKind as CounterpartOrgNodeKind,
+      recipientRole: r.recipientRole as CounterpartOrgRecipientRole,
+      groupLabel: r.groupLabel,
+      orgName: r.orgName,
+      headTitle: r.headTitle,
+      shortLabel: r.shortLabel,
+      shortNote: r.shortNote,
+      dutiesKeywords: r.dutiesKeywords,
+      address: r.address,
+      isUnionCore: Boolean(r.isUnionCore),
+      sortOrder: r.sortOrder,
+    };
+  }
+
+  private mapTransition(r: typeof counterpartOrgTransitions.$inferSelect): CounterpartOrgTransition {
+    return {
+      transitionId: r.transitionId,
+      orgCode: r.orgCode,
+      fromRevisionId: r.fromRevisionId,
+      fromUnitKey: r.fromUnitKey,
+      toRevisionId: r.toRevisionId,
+      toUnitKey: r.toUnitKey,
+      transitionType: r.transitionType as CounterpartOrgTransitionType,
+      note: r.note,
+      createdAt: r.createdAt,
+    };
+  }
+
+  async listRevisions(orgCode?: string): Promise<CounterpartOrgRevision[]> {
+    const query = orgCode
+      ? this.exec
+          .select()
+          .from(counterpartOrgRevisions)
+          .where(eq(counterpartOrgRevisions.orgCode, orgCode.trim().toUpperCase()))
+      : this.exec.select().from(counterpartOrgRevisions);
+    const rows = await query.orderBy(
+      desc(counterpartOrgRevisions.effectiveFrom),
+      desc(counterpartOrgRevisions.revisionId),
+    );
+    return rows.map((r) => this.mapRevision(r));
+  }
+
+  async findRevisionById(revisionId: string): Promise<CounterpartOrgRevision | null> {
+    const rows = await this.exec
+      .select()
+      .from(counterpartOrgRevisions)
+      .where(eq(counterpartOrgRevisions.revisionId, revisionId));
+    return rows[0] ? this.mapRevision(rows[0]) : null;
+  }
+
+  async findActiveRevision(orgCode: string): Promise<CounterpartOrgRevision | null> {
+    const rows = await this.exec
+      .select()
+      .from(counterpartOrgRevisions)
+      .where(
+        and(
+          eq(counterpartOrgRevisions.orgCode, orgCode.trim().toUpperCase()),
+          eq(counterpartOrgRevisions.status, 'active'),
+        ),
+      );
+    return rows[0] ? this.mapRevision(rows[0]) : null;
+  }
+
+  async listUnits(revisionId: string): Promise<CounterpartOrgUnit[]> {
+    const rows = await this.exec
+      .select()
+      .from(counterpartOrgUnits)
+      .where(eq(counterpartOrgUnits.revisionId, revisionId))
+      .orderBy(asc(counterpartOrgUnits.sortOrder), asc(counterpartOrgUnits.unitKey));
+    return rows.map((r) => this.mapUnit(r));
+  }
+
+  async saveRevisionWithUnits(
+    revision: CounterpartOrgRevision,
+    units: CounterpartOrgUnit[],
+  ): Promise<void> {
+    await this.exec
+      .insert(counterpartOrgRevisions)
+      .values({
+        revisionId: revision.revisionId,
+        orgCode: revision.orgCode.trim().toUpperCase(),
+        orgName: revision.orgName,
+        versionLabel: revision.versionLabel,
+        effectiveFrom: revision.effectiveFrom,
+        effectiveTo: revision.effectiveTo,
+        status: revision.status,
+        regulationRef: revision.regulationRef,
+        changeSummary: revision.changeSummary,
+        snapshotHash: revision.snapshotHash,
+        createdAt: revision.createdAt,
+      })
+      .onConflictDoUpdate({
+        target: counterpartOrgRevisions.revisionId,
+        set: {
+          orgCode: revision.orgCode.trim().toUpperCase(),
+          orgName: revision.orgName,
+          versionLabel: revision.versionLabel,
+          effectiveFrom: revision.effectiveFrom,
+          effectiveTo: revision.effectiveTo,
+          status: revision.status,
+          regulationRef: revision.regulationRef,
+          changeSummary: revision.changeSummary,
+          snapshotHash: revision.snapshotHash,
+        },
+      });
+
+    await this.exec
+      .delete(counterpartOrgUnits)
+      .where(eq(counterpartOrgUnits.revisionId, revision.revisionId));
+
+    if (units.length > 0) {
+      await this.exec.insert(counterpartOrgUnits).values(
+        units.map((u) => ({
+          revisionId: revision.revisionId,
+          unitKey: u.unitKey,
+          parentKey: u.parentKey ?? null,
+          nodeKind: u.nodeKind,
+          recipientRole: u.recipientRole,
+          groupLabel: u.groupLabel,
+          orgName: u.orgName,
+          headTitle: u.headTitle,
+          shortLabel: u.shortLabel,
+          shortNote: u.shortNote,
+          dutiesKeywords: u.dutiesKeywords,
+          address: u.address,
+          isUnionCore: Boolean(u.isUnionCore),
+          sortOrder: u.sortOrder,
+        })),
+      );
+    }
+  }
+
+  async activateRevision(
+    revisionId: string,
+    effectiveToForPrev?: string,
+  ): Promise<CounterpartOrgRevision> {
+    const target = await this.findRevisionById(revisionId);
+    if (!target) {
+      throw new Error(`활성화할 조직도 개정판을 찾을 수 없습니다: ${revisionId}`);
+    }
+    const prevEnd = (effectiveToForPrev ?? target.effectiveFrom).trim();
+
+    // Mark current active revision(s) as superseded BEFORE promoting target so uq_counterpart_org_active holds.
+    await this.exec
+      .update(counterpartOrgRevisions)
+      .set({
+        status: 'superseded',
+        effectiveTo: sql`COALESCE(${counterpartOrgRevisions.effectiveTo}, ${prevEnd})`,
+      })
+      .where(
+        and(
+          eq(counterpartOrgRevisions.orgCode, target.orgCode),
+          eq(counterpartOrgRevisions.status, 'active'),
+          sql`${counterpartOrgRevisions.revisionId} <> ${revisionId}`,
+        ),
+      );
+
+    await this.exec
+      .update(counterpartOrgRevisions)
+      .set({ status: 'active', effectiveTo: null })
+      .where(eq(counterpartOrgRevisions.revisionId, revisionId));
+
+    const updated = await this.findRevisionById(revisionId);
+    if (!updated) throw new Error(`활성화 후 개정판을 찾을 수 없습니다: ${revisionId}`);
+    return updated;
+  }
+
+  async listTransitions(filter?: {
+    fromRevisionId?: string;
+    toRevisionId?: string;
+    orgCode?: string;
+  }): Promise<CounterpartOrgTransition[]> {
+    const conds: SQL[] = [];
+    if (filter?.orgCode) {
+      conds.push(eq(counterpartOrgTransitions.orgCode, filter.orgCode.trim().toUpperCase()));
+    }
+    if (filter?.fromRevisionId) {
+      conds.push(eq(counterpartOrgTransitions.fromRevisionId, filter.fromRevisionId));
+    }
+    if (filter?.toRevisionId) {
+      conds.push(eq(counterpartOrgTransitions.toRevisionId, filter.toRevisionId));
+    }
+    const base = this.exec.select().from(counterpartOrgTransitions);
+    const rows =
+      conds.length > 0
+        ? await base.where(and(...conds)).orderBy(asc(counterpartOrgTransitions.transitionId))
+        : await base.orderBy(asc(counterpartOrgTransitions.transitionId));
+    return rows.map((r) => this.mapTransition(r));
+  }
+
+  async upsertTransition(item: CounterpartOrgTransition): Promise<void> {
+    await this.exec
+      .insert(counterpartOrgTransitions)
+      .values({
+        transitionId: item.transitionId,
+        orgCode: item.orgCode.trim().toUpperCase(),
+        fromRevisionId: item.fromRevisionId,
+        fromUnitKey: item.fromUnitKey,
+        toRevisionId: item.toRevisionId,
+        toUnitKey: item.toUnitKey,
+        transitionType: item.transitionType,
+        note: item.note,
+        createdAt: item.createdAt,
+      })
+      .onConflictDoUpdate({
+        target: counterpartOrgTransitions.transitionId,
+        set: {
+          transitionType: item.transitionType,
+          note: item.note,
+        },
+      });
+  }
+}
+
 export class SqliteUnionRepositories implements UnionRepositories {
   readonly units: UnitsRepository;
   readonly accounts: AccountsRepository;
   readonly people: PeopleRepository;
   readonly organs: OrgansRepository;
+  readonly counterpartOrg: CounterpartOrgRepository;
   readonly privacy: PrivacyRepository;
   readonly ledger: LedgerRepository;
   readonly links: DocumentLinksRepository;
@@ -1144,6 +1396,7 @@ export class SqliteUnionRepositories implements UnionRepositories {
     this.units = new SqliteUnitsRepository(target);
     this.accounts = new SqliteAccountsRepository(target);
     this.organs = new SqliteOrgansRepository(target);
+    this.counterpartOrg = new SqliteCounterpartOrgRepository(target);
     this.privacy = new SqlitePrivacyRepository(target);
     this.people = new SqlitePeopleRepository(target, this.privacy, this.organs);
     this.ledger = new SqliteLedgerRepository(target);

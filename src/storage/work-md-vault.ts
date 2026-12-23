@@ -7,9 +7,10 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  mergeVaultDocUpdate,
   parseDecisionMarkdown,
   serializeDecisionMarkdown,
-} from '../domain/decision-markdown.js';
+} from '../domain/decision-distill.js';
 import type {
   CaseDossierFrontmatter,
   CaseDossierRecord,
@@ -187,25 +188,29 @@ export class LocalWorkMdVault implements WorkMdVault {
     options?: { force?: boolean },
   ): Promise<'written' | 'skipped_curated'> {
     const abs = assertSafeRelPath(this.rootDir, record.relPath);
+    let existing: VaultDocRecord | null = null;
     if (!options?.force) {
       try {
         const existingRaw = await fs.readFile(abs, 'utf8');
         const parsed = parseDecisionMarkdown<WorkDocFrontmatter>(existingRaw, record.relPath);
-        if (parsed.frontmatter?.reviewStatus === 'curated') {
-          return 'skipped_curated';
-        }
-        // Preserve user-curated repliesTo even when auto-updating if previously set
-        if (Array.isArray(parsed.frontmatter?.repliesTo) && parsed.frontmatter.repliesTo.length > 0 && record.frontmatter.repliesTo.length === 0) {
-          record.frontmatter.repliesTo = parsed.frontmatter.repliesTo;
-        }
+        existing = {
+          relPath: record.relPath,
+          frontmatter: parsed.frontmatter,
+          body: parsed.body,
+        };
       } catch {
         // Not present yet or unparseable -> overwrite safely
+        existing = null;
       }
+    }
+    const decision = mergeVaultDocUpdate(existing, record, options);
+    if (decision.action === 'skip_curated') {
+      return 'skipped_curated';
     }
     await fs.mkdir(path.dirname(abs), { recursive: true });
     await fs.writeFile(
       abs,
-      serializeDecisionMarkdown(record.frontmatter, record.body),
+      serializeDecisionMarkdown(decision.record.frontmatter, decision.record.body),
       'utf8',
     );
     return 'written';

@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { CATEGORY_REGISTRY } from '../domain/content-graph.js';
 import {
   publicLedgerToEntries,
   type OrgSummaryJson,
@@ -9,14 +8,12 @@ import {
   type PublicLinkEntry,
   type PublicOfficialsJson,
 } from '../domain/public-projection.js';
-import type { DocumentRecordV3, Unit } from '../domain/types.js';
 import {
-  loadBranchSettlements,
-  loadContentGraph,
-} from '../storage/content-source.js';
-import { loadBylawsDocument } from './bylaws.js';
-import { loadBylawsLawDocument } from './bylaws-law.js';
-import { loadBylawsRevisionDocument } from './bylaws-revision.js';
+  buildSiteRouteManifest,
+  getSitemapRoutes,
+} from '../domain/site-routes.js';
+import type { Unit } from '../domain/types.js';
+import { FileSystemContentSource } from '../storage/content-source.js';
 import { buildAccountingPages } from './pages/accounting.js';
 import { buildArchiveDetailPages, buildArchiveIndexPages } from './pages/archive.js';
 import { buildPortalHomeHtml } from './pages/home.js';
@@ -55,30 +52,8 @@ export interface BuildSiteResult {
 function buildSitemapXml(
   outDir: string,
   baseUrl: string,
-  listedDocs: DocumentRecordV3[],
-  months: string[],
-  years: number[],
-  hasBylaws: boolean,
-  branchRoutes: string[] = [],
-  studyRoutes: string[] = [],
+  routes: string[],
 ): void {
-  const routes = [
-    'index.html',
-    'archive/index.html',
-    ...CATEGORY_REGISTRY.map((c) => `${c.directory}/index.html`),
-    ...listedDocs.map((d) => d.route),
-    ...studyRoutes,
-    'accounting/index.html',
-    'accounting/ledger.html',
-    'accounting/coa.html',
-    'accounting/reports/index.html',
-    ...months.map((m) => `accounting/reports/monthly/${m}.html`),
-    ...years.map((y) => `accounting/reports/annual/${y}.html`),
-    ...branchRoutes,
-    'union/index.html',
-    ...(hasBylaws ? ['union/bylaws-guide.html', 'union/bylaws.html'] : []),
-  ];
-
   const entries = routes
     .map((r) => `  <url><loc>${escapeHtml(canonicalUrlForRoute(r, baseUrl))}</loc></url>`)
     .join('\n');
@@ -91,23 +66,6 @@ ${entries}
   writeOutFile(outDir, 'sitemap.xml', xml);
 }
 
-function copyStandalonePrecedents(projectRoot: string, outDir: string): number {
-  const srcDir = path.join(projectRoot, '_source', 'precedents');
-  if (!fs.existsSync(srcDir)) return 0;
-
-  const files = fs
-    .readdirSync(srcDir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.html'))
-    .map((entry) => entry.name)
-    .sort((a, b) => a.localeCompare(b, 'en'));
-
-  for (const fname of files) {
-    const html = fs.readFileSync(path.join(srcDir, fname), 'utf8').replace(/^\uFEFF/, '');
-    writeOutFile(outDir, `archive/precedents/${fname}`, html);
-  }
-  return files.length;
-}
-
 export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteResult> {
   const projectRoot = path.resolve(options.projectRoot);
   const outDir = path.resolve(options.outDir ?? path.join(projectRoot, '_site'));
@@ -116,7 +74,8 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
   const warnings: string[] = [];
 
   // Load ONLY Git-tracked sources & sanitized public projections (never SQLite or _raw)
-  const graph = loadContentGraph(projectRoot);
+  const contentSource = new FileSystemContentSource(projectRoot);
+  const graph = contentSource.load();
   const coaCfg = readJsonFile<CoaConfigJson>(path.join(projectRoot, 'config', 'coa.json'));
   const unitsCfg = readJsonFile<{ units: Unit[] }>(path.join(projectRoot, 'config', 'units.json'));
   const ledger = readJsonFile<PublicLedgerJson>(
@@ -170,11 +129,13 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     linksByDoc.set(doc.id, arr);
   }
 
-  const bylawsDoc = loadBylawsDocument(projectRoot);
-  const bylawsLawDoc = loadBylawsLawDocument(projectRoot);
-  const bylawsRevisionDoc = loadBylawsRevisionDocument(projectRoot);
-  const branchSettlements = loadBranchSettlements(
-    projectRoot,
+  const bylawsSuite = contentSource.loadBylawsSuite();
+  const bylawsDoc = bylawsSuite.bylaws;
+  const bylawsLawDoc = bylawsSuite.bylawsLaw;
+  const bylawsRevisionDoc = bylawsSuite.bylawsRevision;
+  const studyGuides = contentSource.loadStudyGuides(graph);
+  const precedents = contentSource.loadStandalonePrecedents();
+  const branchSettlements = contentSource.loadBranchSettlements(
     unitsCfg.units,
     coaCfg.accounts,
   );
@@ -209,8 +170,18 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     baseUrl,
     warnings,
   );
-  const studyStats = buildStudyGuidePages(projectRoot, outDir, graph, assets, baseUrl);
-  const precedentPages = copyStandalonePrecedents(projectRoot, outDir);
+  const studyStats = buildStudyGuidePages(
+    projectRoot,
+    outDir,
+    graph,
+    assets,
+    baseUrl,
+    studyGuides,
+  );
+  for (const prec of precedents) {
+    writeOutFile(outDir, prec.route, prec.html);
+  }
+  const precedentPages = precedents.length;
 
   // 3. Accounting Pages
   const accStats = buildAccountingPages(
@@ -253,16 +224,16 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
     'robots.txt',
     `User-agent: *\nAllow: /\nSitemap: ${baseUrl}/sitemap.xml\n`,
   );
-  buildSitemapXml(
-    outDir,
-    baseUrl,
-    graph.listedDocuments,
+  const routeManifest = buildSiteRouteManifest({
+    graph,
+    studyGuides,
+    bylawsSuite,
+    precedents,
     months,
     years,
-    Boolean(bylawsDoc),
-    accStats.publicBranchRoutes,
-    studyStats.publicSitemapRoutes,
-  );
+    publicBranchRoutes: accStats.publicBranchRoutes,
+  });
+  buildSitemapXml(outDir, baseUrl, getSitemapRoutes(routeManifest));
 
   const pagesWritten =
     1 +

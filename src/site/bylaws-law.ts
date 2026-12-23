@@ -1,5 +1,18 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import type {
+  AmendmentHighlightItem,
+  BylawRefLink,
+  BylawsLawComparison,
+  BylawsLawDocument,
+  BylawsLawMeta,
+  ChapterMappingItem,
+  LawComparisonTopic,
+  LawDiagnosisSeverity,
+  LawReferenceEntry,
+  LawReferenceKind,
+  MandatoryArt11Item,
+  TftChecklistItem,
+} from '../domain/bylaws.js';
+import { FileSystemContentSource } from '../storage/content-source.js';
 import {
   type AssetManifest,
   assetHref,
@@ -12,104 +25,20 @@ import {
 } from './shell.js';
 import { renderUnlistedBylawsSuiteNav } from './bylaws-revision.js';
 
-export type LawDiagnosisSeverity = 'risk' | 'recommend' | 'caution' | 'aligned';
-
-export type LawComparisonTopic =
-  | 'organization'
-  | 'governance'
-  | 'officers'
-  | 'finance'
-  | 'bargaining-dispute'
-  | 'discipline-dissolution';
-
-export type LawReferenceKind = 'statute' | 'decree' | 'precedent' | 'interpretation';
-
-export interface BylawRefLink {
-  id: string;
-  label: string;
-}
-
-export interface BylawsLawMeta {
-  title: string;
-  subtitle: string;
-  bylawsEnactedOn: string;
-  bylawsAmendedOn: string;
-  lawName: string;
-  lawEffectiveOn: string;
-  lawMst: string;
-  decreeName: string;
-  decreeEffectiveOn: string;
-  decreeMst: string;
-  verifiedOn: string;
-  disclaimer: string;
-}
-
-export interface AmendmentHighlightItem {
-  id: string;
-  badge: string;
-  title: string;
-  bylawRefs: BylawRefLink[];
-  lawChange: string;
-  unionImpact: string;
-}
-
-export interface MandatoryArt11Item {
-  no: number;
-  lawItem: string;
-  bylawRefs: BylawRefLink[];
-  status: LawDiagnosisSeverity;
-  note: string;
-}
-
-export interface LawReferenceEntry {
-  kind: LawReferenceKind;
-  citation: string;
-  excerpt: string;
-}
-
-export interface BylawsLawComparison {
-  id: string;
-  topic: LawComparisonTopic;
-  severity: LawDiagnosisSeverity;
-  title: string;
-  bylawRefs: BylawRefLink[];
-  lawRefs: string[];
-  bylawSummary: string;
-  lawSummary: string;
-  analysis: string;
-  references: LawReferenceEntry[];
-  revisionDiffId?: string;
-  revisionArtId?: string;
-}
-
-export interface TftChecklistItem {
-  priority: string;
-  severity: LawDiagnosisSeverity;
-  targetRef: BylawRefLink;
-  issue: string;
-  basis: string;
-  currentDraft: string;
-  proposedDraft: string;
-  revisionDiffId?: string;
-  revisionArtId?: string;
-}
-
-export interface ChapterMappingItem {
-  chapterId: string;
-  chapterLabel: string;
-  lawArticles: string;
-  severity: LawDiagnosisSeverity;
-  summary: string;
-}
-
-export interface BylawsLawDocument {
-  meta: BylawsLawMeta;
-  amendment2026Highlights: AmendmentHighlightItem[];
-  mandatoryItems: MandatoryArt11Item[];
-  comparisons: BylawsLawComparison[];
-  tftChecklist: TftChecklistItem[];
-  chapterMapping: ChapterMappingItem[];
-}
+export type {
+  AmendmentHighlightItem,
+  BylawRefLink,
+  BylawsLawComparison,
+  BylawsLawDocument,
+  BylawsLawMeta,
+  ChapterMappingItem,
+  LawComparisonTopic,
+  LawDiagnosisSeverity,
+  LawReferenceEntry,
+  LawReferenceKind,
+  MandatoryArt11Item,
+  TftChecklistItem,
+};
 
 export const SEVERITY_META: Record<
   LawDiagnosisSeverity,
@@ -159,10 +88,7 @@ const REF_KIND_LABEL: Record<LawReferenceKind, string> = {
 };
 
 export function loadBylawsLawDocument(projectRoot: string): BylawsLawDocument | null {
-  const filePath = path.join(projectRoot, '_source', 'union', 'bylaws-law.json');
-  if (!fs.existsSync(filePath)) return null;
-  const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
-  return JSON.parse(raw) as BylawsLawDocument;
+  return new FileSystemContentSource(projectRoot).loadBylawsSuite().bylawsLaw;
 }
 
 function fmtDotDate(iso: string): string {

@@ -37,7 +37,7 @@ export function buildPortalHomeHtml(
   const totalBal = entries.reduce((acc, r) => acc + r.inc - r.exp, 0);
   const latestMonthRecs = entries.filter((r) => r.ym === latestYm);
   const latestMonthSum = summarizePeriod(latestMonthRecs);
-  const latestMonthNet = latestMonthSum.inc - latestMonthSum.exp;
+  const latestMonthNet = latestMonthSum.net;
   const latestMonthNetText =
     latestMonthNet > 0
       ? `+${fmtWon(latestMonthNet)}원`

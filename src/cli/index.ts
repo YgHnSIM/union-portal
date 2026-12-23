@@ -24,6 +24,15 @@ import {
   syncOperatingCommitteeRoster,
   type CommitteeRosterTarget,
 } from '../services/sync-committee.js';
+import {
+  HttpCounterpartOrgSyncTarget,
+  activateOrgRevision,
+  compareOrgRevisions,
+  createDraftOrgRevisionFromActive,
+  ensureDefaultPolsOrgRevision,
+  syncCounterpartOrgCatalog,
+  type CounterpartOrgSyncTarget,
+} from '../services/sync-org-catalog.js';
 import { syncMasterConfig } from '../services/sync-config.js';
 import { syncLedgerFromFile } from '../services/sync-ledger.js';
 import { buildSite } from '../site/build-site.js';
@@ -32,7 +41,10 @@ import { validateSite } from '../site/validate-site.js';
 import { LocalFileStorage } from '../storage/blob-storage.js';
 import { FileSystemContentSource } from '../storage/content-source.js';
 import { openSqliteConnection } from '../storage/sqlite/client.js';
-import { LocalSqliteCommitteeRosterTarget } from '../storage/sqlite/committee-local-target.js';
+import {
+  LocalSqliteCommitteeRosterTarget,
+  LocalSqliteCounterpartOrgTarget,
+} from '../storage/sqlite/committee-local-target.js';
 import { openDecisionDbConnection } from '../storage/sqlite/decision-repositories.js';
 import { migrateSqlite } from '../storage/sqlite/migrate.js';
 import { SqliteUnionRepositories } from '../storage/sqlite/repositories.js';
@@ -74,6 +86,8 @@ function printHelp(): void {
   union organ assign --organ <CODE> --person <id|name> --seat <chair|voting|observer> [--role R-XXXX] [--title ...] [--term ...] [--from YYYY-MM] [--order N] [--note ...]
   union organ end --id <OM-XXXX> [--to YYYY-MM] [--ended-on YYYY-MM-DD] [--reason ...]
   union sync-committee [--target local|remote|both] [--committee-db <path>] [--url <https://...>] [--initial-pin <4-6digits>] [--dry-run]
+  union org-catalog <seed|list|show|diff|clone-draft|activate> [--org POLS] [--revision <id>] [--from <id>] [--to <id>] [--label <버전명>] [--effective-from YYYY-MM-DD] [--reg <근거>] [--summary <요약>]
+  union sync-org-catalog [--org POLS] [--revision <id>] [--target local|remote|both] [--committee-db <path>] [--url <https://...>] [--dry-run]
   union alias list
   union alias add --alias <alias> --person <person_id> [--mode exact|context_title]
   union link list [--doc <doc_id> | --tx <tx_id>]
@@ -805,6 +819,133 @@ async function main(): Promise<void> {
       for (const r of results) {
         console.log(
           `동기화 완료 (${r.target}): created=${r.created}, updated=${r.updated}, deactivated=${r.deactivated}`,
+        );
+      }
+      return;
+    }
+
+    if (cmd === 'org-catalog') {
+      const orgCode = (flagOne(parsed, 'org') ?? 'POLS').toUpperCase();
+      if (sub === 'seed') {
+        const res = await ensureDefaultPolsOrgRevision(repos);
+        console.log(
+          `${res.created ? '초기 시드 생성' : '기존 개정판 유지'}: ${res.revision.revisionId} (${res.revision.versionLabel}) | nodes=${res.units.length} | hash=${res.revision.snapshotHash.slice(0, 12)}`,
+        );
+        return;
+      }
+      if (sub === 'list') {
+        const rows = await repos.counterpartOrg.listRevisions(orgCode);
+        console.log(`사측 조직도 개정판 (${orgCode}) 총 ${rows.length}건`);
+        for (const r of rows) {
+          console.log(
+            `  ${r.revisionId} | ${r.status} | ${r.effectiveFrom}~${r.effectiveTo ?? '현행'} | ${r.versionLabel} | hash=${r.snapshotHash.slice(0, 12)}`,
+          );
+        }
+        return;
+      }
+      if (sub === 'show') {
+        const revId = flagOne(parsed, 'revision');
+        const rev = revId
+          ? await repos.counterpartOrg.findRevisionById(revId)
+          : await repos.counterpartOrg.findActiveRevision(orgCode);
+        if (!rev) throw new Error('표시할 조직도 개정판을 찾을 수 없습니다.');
+        const units = await repos.counterpartOrg.listUnits(rev.revisionId);
+        console.log(
+          `${rev.revisionId} (${rev.versionLabel}) [${rev.status}] · ${rev.regulationRef} · nodes=${units.length}`,
+        );
+        for (const u of units) {
+          console.log(
+            `  [${u.sortOrder}] ${u.unitKey} (${u.nodeKind}/${u.recipientRole}) parent=${u.parentKey ?? '-'} | ${u.orgName} | ${u.headTitle || '-'}`,
+          );
+        }
+        return;
+      }
+      if (sub === 'diff') {
+        const fromId = requireFlag(parsed, 'from');
+        const toId = requireFlag(parsed, 'to');
+        const { from, to, diff } = await compareOrgRevisions(repos, fromId, toId);
+        console.log(`조직도 비교: ${from.revisionId} -> ${to.revisionId}`);
+        console.log(
+          `  신설=${diff.added.length}, 폐지=${diff.removed.length}, 명칭변경=${diff.renamed.length}, 소속이동=${diff.moved.length}, 업무변경=${diff.dutiesChanged.length}`,
+        );
+        for (const u of diff.added) console.log(`  + ${u.unitKey}: ${u.orgName} (${u.headTitle || '-'})`);
+        for (const u of diff.removed) console.log(`  - ${u.unitKey}: ${u.orgName} (${u.headTitle || '-'})`);
+        for (const r of diff.renamed) console.log(`  ~ ${r.unitKey}: ${r.fromOrgName} -> ${r.toOrgName}`);
+        for (const m of diff.moved) console.log(`  > ${m.unitKey}: ${m.fromParentKey ?? '-'} -> ${m.toParentKey ?? '-'}`);
+        return;
+      }
+      if (sub === 'clone-draft') {
+        const revisionId = requireFlag(parsed, 'revision');
+        const versionLabel = requireFlag(parsed, 'label');
+        const effectiveFrom = requireFlag(parsed, 'effective-from');
+        const res = await createDraftOrgRevisionFromActive(repos, {
+          orgCode,
+          revisionId,
+          versionLabel,
+          effectiveFrom,
+          regulationRef: flagOne(parsed, 'reg'),
+          changeSummary: flagOne(parsed, 'summary'),
+        });
+        console.log(
+          `초안 개정판 생성 완료: ${res.revision.revisionId} (${res.revision.versionLabel}) | nodes=${res.units.length}`,
+        );
+        return;
+      }
+      if (sub === 'activate') {
+        const revisionId = requireFlag(parsed, 'revision');
+        const rev = await activateOrgRevision(repos, revisionId, flagOne(parsed, 'prev-effective-to'));
+        console.log(
+          `현행(active) 승격 완료: ${rev.revisionId} (${rev.versionLabel}) | effectiveFrom=${rev.effectiveFrom}`,
+        );
+        return;
+      }
+      throw new Error(`알 수 없는 org-catalog 하위 명령입니다: ${sub ?? '(없음)'}`);
+    }
+
+    if (cmd === 'sync-org-catalog') {
+      const targetRaw = (flagOne(parsed, 'target') ?? 'local').toLowerCase();
+      if (!['local', 'remote', 'both'].includes(targetRaw)) {
+        throw new Error('--target 옵션은 local, remote, both 중 하나여야 합니다.');
+      }
+      const dryRun = parsed.flags.has('dry-run');
+      const orgCode = (flagOne(parsed, 'org') ?? 'POLS').toUpperCase();
+      const revisionId = flagOne(parsed, 'revision');
+      const committeeDbPath =
+        flagOne(parsed, 'committee-db') ??
+        path.join(ROOT, 'apps', 'committee', '.local', 'committee.db');
+      const committeeMigrationsDir = path.join(ROOT, 'apps', 'committee', 'drizzle');
+      const targets: CounterpartOrgSyncTarget[] = [];
+
+      if (!dryRun) {
+        if (targetRaw === 'local' || targetRaw === 'both') {
+          targets.push(
+            new LocalSqliteCounterpartOrgTarget({
+              dbPath: committeeDbPath,
+              migrationsDir: committeeMigrationsDir,
+            }),
+          );
+        }
+        if (targetRaw === 'remote' || targetRaw === 'both') {
+          const url = flagOne(parsed, 'url') ?? process.env.COMMITTEE_SYNC_URL ?? '';
+          const secret = process.env.ROSTER_SYNC_SECRET ?? '';
+          targets.push(new HttpCounterpartOrgSyncTarget({ baseUrl: url, secret }));
+        }
+      }
+
+      const { payload, results } = await syncCounterpartOrgCatalog({
+        repos,
+        orgCode,
+        revisionId,
+        targets,
+        dryRun,
+      });
+      console.log(
+        `사측 조직도 스냅샷: ${payload.revisionId} (${payload.versionLabel}) | units=${payload.units.length} | hash=${payload.snapshotHash.slice(0, 12)}`,
+      );
+      if (dryRun) return;
+      for (const r of results) {
+        console.log(
+          `동기화 완료 (${r.target}): revision=${r.revisionId}, units=${r.unitCount}, hash=${r.snapshotHash.slice(0, 12)}`,
         );
       }
       return;

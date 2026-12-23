@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { posix as pathPosix } from 'node:path';
-import YAML from 'yaml';
+import { parseYamlFrontmatter } from './frontmatter.js';
 import type { DocCategory, DocumentRecordV3 } from './types.js';
 
 const require = createRequire(import.meta.url);
@@ -157,22 +157,13 @@ export function parseYamlFrontMatter(
   markdown: string,
   sourcePath: string,
 ): { metadata: Record<string, unknown>; body: string } {
-  const source = String(markdown ?? '').replace(/^\uFEFF/, '');
-  const match = source.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  if (!match) {
-    throw new Error(`${sourcePath}: YAML frontmatter must start and end with ---`);
-  }
-  const doc = YAML.parseDocument(match[1]!, { uniqueKeys: true, prettyErrors: true });
-  if (doc.errors.length > 0) {
-    throw new Error(
-      `${sourcePath}: ${doc.errors.map((e) => e.message).join('; ')}`,
-    );
-  }
-  const metadata = doc.toJS({ maxAliasCount: 0 });
-  if (!isObject(metadata)) {
-    throw new Error(`${sourcePath}: frontmatter must be a mapping`);
-  }
-  return { metadata, body: source.slice(match[0].length) };
+  const { frontmatter, body } = parseYamlFrontmatter<Record<string, unknown>>(markdown, {
+    required: true,
+    requireObject: true,
+    sourceLabel: sourcePath,
+    missingErrorMessage: `${sourcePath}: YAML frontmatter must start and end with ---`,
+  });
+  return { metadata: frontmatter, body };
 }
 
 export function sourceRelativePathForDocument(

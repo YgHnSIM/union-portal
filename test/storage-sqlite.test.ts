@@ -14,6 +14,10 @@ import { parseRoleScope } from '../src/domain/privacy.js';
 import { MemberService } from '../src/services/member-service.js';
 import { syncOperatingCommitteeRoster } from '../src/services/sync-committee.js';
 import { LocalFileStorage } from '../src/storage/blob-storage.js';
+import {
+  migrateLibsql,
+  openLocalSqlite,
+} from '../apps/committee/src/storage/local/libsql-driver.js';
 import { openSqliteConnection } from '../src/storage/sqlite/client.js';
 import { LocalSqliteCommitteeRosterTarget } from '../src/storage/sqlite/committee-local-target.js';
 import { migrateSqlite } from '../src/storage/sqlite/migrate.js';
@@ -22,6 +26,13 @@ import { SqliteUnionRepositories } from '../src/storage/sqlite/repositories.js';
 const MIGRATIONS_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
+  'drizzle',
+);
+const COMMITTEE_MIGRATIONS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'apps',
+  'committee',
   'drizzle',
 );
 
@@ -37,6 +48,7 @@ test('SQLite 마이그레이션, 물리 FK 강제, 조합원 생애주기, BlobS
       '0000_initial.sql',
       '0001_officer_governance.sql',
       '0002_organ_governance.sql',
+      '0003_counterpart_org_catalog.sql',
     ]);
 
     // Idempotent rerun
@@ -261,7 +273,7 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
 
     // 2. Apply 0002 migration
     const applied = await migrateSqlite(conn.client, MIGRATIONS_DIR);
-    assert.deepEqual(applied, ['0002_organ_governance.sql']);
+    assert.deepEqual(applied, ['0002_organ_governance.sql', '0003_counterpart_org_catalog.sql']);
     assert.equal(parseRoleScope('committee', 'other'), 'special_committee');
 
     const repos = new SqliteUnionRepositories(conn.db);
@@ -307,46 +319,33 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
       repos.units.listAll(),
       repos.people.getDirectoryBundle(),
     ]);
-    const payload = buildOperatingCommitteeSyncPayload({ bundle, units });
+    const payload = await buildOperatingCommitteeSyncPayload({ bundle, units });
     assert.equal(payload.seats.every((s) => s.displayName === null), true);
     assert.equal(payload.seats.find((s) => s.memberId === 'E-9001')?.unitCode, 'EXT');
     assert.equal(payload.seats.find((s) => s.memberId === 'M-9001')?.unitCode, 'BP');
     const rawBody = JSON.stringify(payload);
     const ts = '1700000000000';
-    const sig = signCommitteeSyncPayload('sync-secret-test', ts, rawBody);
-    assert.equal(verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000005000), true);
-    assert.equal(verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000600000), false);
+    const sig = await signCommitteeSyncPayload('sync-secret-test', ts, rawBody);
+    assert.equal(await verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000005000), true);
+    assert.equal(await verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000600000), false);
 
     // 5. LocalSqliteCommitteeRosterTarget Split-Ownership Upsert preserves existing PIN & soft-deactivates legacy row
-    const cConn = await openSqliteConnection(committeeDbPath);
+    const cConn = await openLocalSqlite(committeeDbPath);
     try {
-      await cConn.client.executeMultiple(`
-        CREATE TABLE committee_members (
-          id TEXT PRIMARY KEY,
-          role_title TEXT NOT NULL,
-          display_name TEXT,
-          unit_code TEXT NOT NULL DEFAULT 'HQ',
-          seat_type TEXT NOT NULL DEFAULT 'voting' CHECK (seat_type IN ('voting', 'observer')),
-          sync_source TEXT NOT NULL DEFAULT 'manual' CHECK (sync_source IN ('manual', 'union_db')),
-          pin_hash TEXT NOT NULL,
-          pin_salt TEXT NOT NULL,
-          failed_attempts INTEGER NOT NULL DEFAULT 0,
-          locked_until TEXT,
-          is_active INTEGER NOT NULL DEFAULT 1,
-          sort_order INTEGER NOT NULL DEFAULT 0,
-          created_at TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-        CREATE TABLE app_settings (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at TEXT NOT NULL);
-        CREATE TABLE audit_events (id TEXT PRIMARY KEY, agenda_id TEXT, actor_id TEXT, event_type TEXT NOT NULL, detail_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL);
-        INSERT INTO committee_members (id, role_title, unit_code, seat_type, pin_hash, pin_salt, is_active, sort_order, created_at, updated_at)
-        VALUES ('mem_legacy', '구직책', '본부', 'voting', 'legacy_hash', 'legacy_salt', 1, 1, '2026-01-01', '2026-01-01');
-      `);
+      await migrateLibsql(cConn.client, COMMITTEE_MIGRATIONS_DIR);
+      await cConn.client.execute({
+        sql: `INSERT INTO committee_members (id, role_title, unit_code, seat_type, pin_hash, pin_salt, is_active, sort_order, created_at, updated_at)
+              VALUES ('mem_legacy', '구직책', '본부', 'voting', 'legacy_hash', 'legacy_salt', 1, 1, '2026-01-01', '2026-01-01')`,
+        args: [],
+      });
     } finally {
       cConn.close();
     }
 
-    const target = new LocalSqliteCommitteeRosterTarget({ dbPath: committeeDbPath });
+    const target = new LocalSqliteCommitteeRosterTarget({
+      dbPath: committeeDbPath,
+      migrationsDir: COMMITTEE_MIGRATIONS_DIR,
+    });
     const firstSync = await syncOperatingCommitteeRoster({
       repos,
       targets: [target],
@@ -378,9 +377,10 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
 
     const cConn3 = await openSqliteConnection(committeeDbPath);
     try {
-      const m1 = await cConn3.client.execute("SELECT pin_hash, pin_salt FROM committee_members WHERE id = 'M-9001'");
+      const m1 = await cConn3.client.execute("SELECT pin_hash, pin_salt, is_admin FROM committee_members WHERE id = 'M-9001'");
       assert.equal(m1.rows[0]?.pin_hash, 'custom_pin_hash');
       assert.equal(m1.rows[0]?.pin_salt, 'custom_pin_salt');
+      assert.equal(Number(m1.rows[0]?.is_admin), 1);
       const m2 = await cConn3.client.execute("SELECT role_title FROM committee_members WHERE id = 'M-9002'");
       assert.equal(m2.rows[0]?.role_title, '사무총장');
       const leg = await cConn3.client.execute("SELECT is_active FROM committee_members WHERE id = 'mem_legacy'");

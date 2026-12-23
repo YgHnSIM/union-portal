@@ -1,8 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  buildMonthlyBalanceSeries,
+  computePeriodBalanceSnapshot,
   summarizeAnnualCoa,
+  summarizeByFund,
+  summarizeDuesAndGrants,
+  summarizeExpenses,
   summarizePeriod,
+  summarizePeriodActivities,
   validateLedgerRecords,
 } from '../domain/accounting.js';
 import {
@@ -21,12 +27,16 @@ import {
   renderMonthlyFlowSvg,
   renderUnitComparisonSvg,
 } from '../site/svg-charts.js';
-import { loadBranchSettlements } from '../storage/content-source.js';
+import {
+  type ContentSource,
+  FileSystemContentSource,
+} from '../storage/content-source.js';
 import type { UnionRepositories } from '../storage/repositories.js';
 
 export interface BuildInternalReportsOptions {
   projectRoot: string;
   repos: UnionRepositories;
+  contentSource?: ContentSource;
   month?: string;
   year?: number;
   outDir?: string;
@@ -210,8 +220,9 @@ export async function buildInternalReports(
   if (validation.errors.length > 0) {
     throw new Error(`원장 검증 실패: ${validation.errors.slice(0, 5).join('; ')}`);
   }
-  const branchSettlements = loadBranchSettlements(
-    projectRoot,
+  const contentSource =
+    options.contentSource ?? new FileSystemContentSource(projectRoot);
+  const branchSettlements = contentSource.loadBranchSettlements(
     unitsCfg.units,
     checkAccounts,
   );
@@ -244,38 +255,40 @@ export async function buildInternalReports(
   const monthlyPath = path.join(monthlyDir, `${targetMonth}_운영위보고.html`);
   {
     const idxYm = allYms.indexOf(targetMonth);
-    const priorBal = entries
-      .filter((r) => r.ym < targetMonth)
-      .reduce((acc, r) => acc + r.inc - r.exp, 0);
-    const curr = entries.filter((r) => r.ym === targetMonth);
-    const currSum = summarizePeriod(curr);
-    const endBal = priorBal + currSum.op + currSum.net;
+    const snap = computePeriodBalanceSnapshot(
+      entries,
+      (r) => r.ym === targetMonth,
+      (r) => r.ym < targetMonth,
+    );
+    const priorBal = snap.priorBalance;
+    const curr = snap.records;
+    const currSum = snap.summary;
+    const endBal = snap.closingBalance;
     const recentYms = allYms.slice(Math.max(0, idxYm - 2), idxYm + 1);
     const prevYm = idxYm > 0 ? allYms[idxYm - 1] : undefined;
     const prevSum = prevYm
       ? summarizePeriod(entries.filter((r) => r.ym === prevYm))
       : undefined;
 
-    let runB = entries
-      .filter((r) => r.ym < (recentYms[0] ?? targetMonth))
-      .reduce((acc, r) => acc + r.inc - r.exp, 0);
     const recentRows: string[] = [];
     const trendPoints: Array<{ label: string; inc: number; exp: number; endBal: number }> = [];
-    for (const ym of recentYms) {
-      const ms = summarizePeriod(entries.filter((r) => r.ym === ym));
-      const opM = runB + ms.op;
-      const endM = opM + ms.net;
-      runB = endM;
-      trendPoints.push({ label: ym, inc: ms.inc, exp: ms.exp, endBal: endM });
-      const cls = ym === targetMonth ? ' class="subtot"' : '';
+    for (const pt of buildMonthlyBalanceSeries(entries, recentYms)) {
+      const ms = pt.summary;
+      trendPoints.push({
+        label: pt.key,
+        inc: ms.inc,
+        exp: ms.exp,
+        endBal: pt.closingBalance,
+      });
+      const cls = pt.key === targetMonth ? ' class="subtot"' : '';
       recentRows.push(
-        `<tr${cls}><th scope="row">${esc(ym)}</th>
-          <td class="num" data-label="기초잔액">${fmtWon(opM)}</td>
+        `<tr${cls}><th scope="row">${esc(pt.key)}</th>
+          <td class="num" data-label="기초잔액">${fmtWon(pt.openingBalance)}</td>
           <td class="num" data-label="외부 순수입">${fmtWon(ms.inc)}</td>
           <td class="num" data-label="외부 순지출">${fmtWon(ms.exp)}</td>
           <td class="num" data-label="내부이전(순)">${fmtWon(ms.trNet)}</td>
           <td class="num" data-label="이월차액">${fmtWon(ms.adj)}</td>
-          <td class="num" data-label="기말잔액">${fmtWon(endM)}</td></tr>`,
+          <td class="num" data-label="기말잔액">${fmtWon(pt.closingBalance)}</td></tr>`,
       );
     }
 
@@ -316,26 +329,15 @@ export async function buildInternalReports(
       .join('\n');
 
     // COA activity aggregation
-    const actAgg = new Map<string, { gb: string; gw: string; ha: string; mo: string; cnt: number; iv: number; ev: number }>();
-    for (const r of curr) {
-      if (r.gubun === '기초이월') continue;
-      const k = `${r.gubun}||${r.gwan}||${r.hang}||${r.mok}`;
-      const cur = actAgg.get(k) ?? { gb: r.gubun, gw: r.gwan, ha: r.hang, mo: r.mok, cnt: 0, iv: 0, ev: 0 };
-      cur.cnt += 1;
-      cur.iv += r.inc;
-      cur.ev += r.exp;
-      actAgg.set(k, cur);
-    }
-    const actRows = [...actAgg.values()]
-      .sort((a, b) => a.gb.localeCompare(b.gb) || a.gw.localeCompare(b.gw) || a.mo.localeCompare(b.mo))
+    const actRows = summarizePeriodActivities(curr)
       .map(
-        (it) => `<tr><th scope="row">${esc(it.mo)}</th>
-          <td class="ctr" data-label="구분">${esc(it.gb)}</td>
-          <td data-label="관(대분류)">${esc(it.gw)}</td>
-          <td data-label="항(중분류)">${esc(it.ha)}</td>
-          <td class="ctr" data-label="건수">${it.cnt}</td>
-          <td class="${it.iv ? 'num' : 'num empty-cell'}" data-label="수입금액">${it.iv ? fmtWon(it.iv) : ''}</td>
-          <td class="${it.ev ? 'num' : 'num empty-cell'}" data-label="지출금액">${it.ev ? fmtWon(it.ev) : ''}</td></tr>`,
+        (it) => `<tr><th scope="row">${esc(it.mok)}</th>
+          <td class="ctr" data-label="구분">${esc(it.gubun)}</td>
+          <td data-label="관(대분류)">${esc(it.gwan)}</td>
+          <td data-label="항(중분류)">${esc(it.hang)}</td>
+          <td class="ctr" data-label="건수">${it.count}</td>
+          <td class="${it.inc ? 'num' : 'num empty-cell'}" data-label="수입금액">${it.inc ? fmtWon(it.inc) : ''}</td>
+          <td class="${it.exp ? 'num' : 'num empty-cell'}" data-label="지출금액">${it.exp ? fmtWon(it.exp) : ''}</td></tr>`,
       )
       .join('\n');
 
@@ -358,7 +360,7 @@ export async function buildInternalReports(
 
     const duesGong = curr.filter((r) => r.mok === '공무직 조합비').reduce((a, r) => a + r.inc, 0);
     const duesGigan = curr.filter((r) => r.mok === '기간제 조합비').reduce((a, r) => a + r.inc, 0);
-    const grantOut = curr.filter((r) => r.mok === '지부 교부금').reduce((a, r) => a + r.exp, 0);
+    const { grants: grantOut } = summarizeDuesAndGrants(curr);
     const alerts = curr.filter(
       (r) => r.gubun === '이월차액' || /오기|누락|확인/.test(r.memo),
     );
@@ -453,90 +455,71 @@ export async function buildInternalReports(
   // Build Annual Report (internal standalone HTML + 5 inline SVG charts)
   const annualPath = path.join(annualDir, `${targetYear}_대의원대회결산.html`);
   {
-    const yRecs = entries.filter((r) => r.year === targetYear);
-    const priorBal = entries
-      .filter((r) => r.year < targetYear)
-      .reduce((acc, r) => acc + r.inc - r.exp, 0);
-    const currSum = summarizePeriod(yRecs);
-    const opBal = priorBal + currSum.op;
-    const endBal = opBal + currSum.net;
+    const yearSnap = computePeriodBalanceSnapshot(
+      entries,
+      (r) => r.year === targetYear,
+      (r) => r.year < targetYear,
+    );
+    const yRecs = yearSnap.records;
+    const priorBal = yearSnap.priorBalance;
+    const currSum = yearSnap.summary;
+    const opBal = yearSnap.openingBalance;
+    const endBal = yearSnap.closingBalance;
     const prevYear = targetYear - 1;
     const prevRecs = entries.filter((r) => r.year === prevYear);
     const prevSum = prevRecs.length > 0 ? summarizePeriod(prevRecs) : undefined;
 
     // 5 Inline SVG charts (standalone hex colors)
     const yMonths = [...new Set(yRecs.map((r) => r.ym).filter(Boolean))].sort();
-    let runBal = priorBal;
-    const monthlyPts = yMonths.map((ym) => {
-      const ms = summarizePeriod(yRecs.filter((r) => r.ym === ym));
-      runBal += ms.op + ms.net;
-      return {
-        label: `${Number(ym.slice(5, 7))}월`,
-        inc: ms.inc,
-        exp: ms.exp,
-        endBal: runBal,
-      };
+    const monthlyPts = buildMonthlyBalanceSeries(yRecs, yMonths, priorBal).map((pt) => ({
+      label: `${Number(pt.key.slice(5, 7))}월`,
+      inc: pt.summary.inc,
+      exp: pt.summary.exp,
+      endBal: pt.closingBalance,
+    }));
+
+    const expBreakdown = summarizeExpenses(yRecs, {
+      mokLabelStyle: 'mok_with_gwan',
+      topMokLimit: 10,
     });
-
-    const gwanMap = new Map<string, number>();
-    const mokMap = new Map<string, number>();
-    const etMap = new Map<string, number>();
-    for (const r of yRecs) {
-      if (r.gubun !== '지출') continue;
-      gwanMap.set(r.gwan, (gwanMap.get(r.gwan) ?? 0) + r.exp);
-      mokMap.set(`${r.mok} (${r.gwan})`, (mokMap.get(`${r.mok} (${r.gwan})`) ?? 0) + r.exp);
-      if (r.expType) {
-        etMap.set(r.expType, (etMap.get(r.expType) ?? 0) + r.exp);
-      }
-    }
-    const gwanSorted = [...gwanMap.entries()].sort((a, b) => b[1] - a[1]);
     const gwanColorHex = new Map(
-      gwanSorted.map(([gwan], idx) => [gwan, CHART_PALETTE_HEX[idx % CHART_PALETTE_HEX.length]!]),
+      expBreakdown.byGwan.map((it, idx) => [
+        it.label,
+        CHART_PALETTE_HEX[idx % CHART_PALETTE_HEX.length]!,
+      ]),
     );
-    const mokGwanMap = new Map<string, string>();
-    for (const r of yRecs) {
-      if (r.gubun !== '지출') continue;
-      const key = `${r.mok} (${r.gwan})`;
-      if (!mokGwanMap.has(key)) mokGwanMap.set(key, r.gwan);
-    }
 
-    const totExp = currSum.exp || 1;
     const svgMonthly = renderMonthlyFlowSvg(
       monthlyPts,
       `${targetYear}년 월별 외부 수지 및 기말 잔액 추이`,
       { standalone: true },
     );
     const svgGwan = renderActivityBarsSvg(
-      gwanSorted.map(([label, value], idx) => ({
-        label,
-        value,
-        pct: (value / totExp) * 100,
+      expBreakdown.byGwan.map((it, idx) => ({
+        label: it.label,
+        value: it.amount,
+        pct: it.pct,
         color: CHART_PALETTE_HEX[idx % CHART_PALETTE_HEX.length],
       })),
       `${targetYear}년 관(대분류)별 외부 순지출 비중`,
       { standalone: true },
     );
     const svgMok = renderActivityBarsSvg(
-      [...mokMap.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 10)
-        .map(([label, value]) => ({
-          label,
-          value,
-          color: gwanColorHex.get(mokGwanMap.get(label) ?? '') ?? CHART_PALETTE_HEX[0],
-        })),
+      expBreakdown.byMok.map((it) => ({
+        label: it.label,
+        value: it.amount,
+        color: gwanColorHex.get(it.gwan ?? '') ?? CHART_PALETTE_HEX[0],
+      })),
       `${targetYear}년 주요 활동(목)별 지출 TOP 10`,
       { standalone: true },
     );
     const svgEt = renderActivityBarsSvg(
-      [...etMap.entries()]
-        .sort((a, b) => b[1] - a[1])
-        .map(([label, value], idx) => ({
-          label,
-          value,
-          pct: (value / totExp) * 100,
-          color: CHART_PALETTE_HEX[idx % CHART_PALETTE_HEX.length],
-        })),
+      expBreakdown.byExpType.map((it, idx) => ({
+        label: it.label,
+        value: it.amount,
+        pct: it.pct,
+        color: CHART_PALETTE_HEX[idx % CHART_PALETTE_HEX.length],
+      })),
       `${targetYear}년 지출형태별 집행 현황`,
       { standalone: true },
     );
@@ -546,15 +529,8 @@ export async function buildInternalReports(
     const svgMulti = renderUnitComparisonSvg(
       multiYears.map((y) => {
         const yrRecs = entries.filter((r) => r.year === y);
-        const dues = yrRecs
-          .filter((r) => r.mok === '공무직 조합비' || r.mok === '기간제 조합비')
-          .reduce((a, r) => a + r.inc, 0);
-        const extExp = yrRecs
-          .filter((r) => r.gubun === '지출')
-          .reduce((a, r) => a + r.exp, 0);
-        const grants = yrRecs
-          .filter((r) => r.mok === '지부 교부금')
-          .reduce((a, r) => a + r.exp, 0);
+        const { dues, grants } = summarizeDuesAndGrants(yrRecs);
+        const extExp = summarizePeriod(yrRecs).exp;
         return {
           label: `${y}년`,
           series: [
@@ -581,16 +557,14 @@ export async function buildInternalReports(
           <td class="num" data-label="비중">${row.pctText}</td></tr>`,
     );
 
-    const fundRows = coaCfg.fundTypes
-      .map((fName) => {
-        const fr = yRecs.filter((r) => r.fund === fName);
-        const fs = summarizePeriod(fr);
-        return `<tr><th scope="row">${esc(fName)}</th>
-          <td class="num" data-label="외부 순수입">${fmtWon(fs.inc)}</td>
-          <td class="num" data-label="외부 순지출">${fmtWon(fs.exp)}</td>
-          <td class="num" data-label="내부이전(순)">${fmtWon(fs.trNet)}</td>
-          <td class="num" data-label="재원 수지차">${fmtSigned(fs.inc - fs.exp)}</td></tr>`;
-      })
+    const fundRows = summarizeByFund(yRecs, coaCfg.fundTypes)
+      .map(
+        (row) => `<tr><th scope="row">${esc(row.fund)}</th>
+          <td class="num" data-label="외부 순수입">${fmtWon(row.summary.inc)}</td>
+          <td class="num" data-label="외부 순지출">${fmtWon(row.summary.exp)}</td>
+          <td class="num" data-label="내부이전(순)">${fmtWon(row.summary.trNet)}</td>
+          <td class="num" data-label="재원 수지차">${fmtSigned(row.externalDiff)}</td></tr>`,
+      )
       .join('\n');
 
     const adjRows = yRecs.filter(

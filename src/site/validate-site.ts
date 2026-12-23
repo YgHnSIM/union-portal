@@ -5,41 +5,34 @@ import type { DefaultTreeAdapterTypes } from 'parse5';
 import { validateLedgerRecords } from '../domain/accounting.js';
 import { CATEGORY_REGISTRY } from '../domain/content-graph.js';
 import {
-  collectPersonEmails,
-  collectPersonNames,
-  collectPersonPhones,
-} from '../domain/person-normalizer.js';
-import {
-  GENERIC_FAMILY_EVENT_RE,
-  isFinanceHeading,
-  isPublicOfficialOn,
-  maskToken,
-  PERSONAL_EMAIL_RE,
-  PHONE_RE,
+  formatPrivacyFinding,
+  resolveAllowedOfficialNames,
+  verifyContentPrivacy,
   type PrivacyHashIndex,
-  scanTextWithHashes,
+  type PrivacyVerifierMaterial,
+  type PrivacyZonePolicy,
 } from '../domain/privacy.js';
 import {
-  isActiveUnionOfficialForPortal,
   type PublicLedgerJson,
   type PublicOfficialsJson,
   publicLedgerToEntries,
 } from '../domain/public-projection.js';
+import {
+  buildSiteRouteManifest,
+  type SiteRouteContract,
+} from '../domain/site-routes.js';
 import type {
   Account,
   DirectoryBundle,
   DocumentRecordV3,
-  PersonRole,
   Unit,
 } from '../domain/types.js';
-import {
-  FileSystemContentSource,
-  loadContentGraph,
-} from '../storage/content-source.js';
+import { FileSystemContentSource } from '../storage/content-source.js';
 import { readConfiguredPrivacySalt } from '../storage/privacy-salt.js';
 import type { UnionRepositories } from '../storage/repositories.js';
 import { findMarkdownSyntaxResidues } from './mom-renderer.js';
-import { isElement } from './statement-fragment.js';
+import { SITE_BASE_URL, canonicalUrlForRoute } from './shell.js';
+import { isElement } from '../domain/statement-document.js';
 
 export interface ValidateSiteOptions {
   projectRoot: string;
@@ -80,18 +73,16 @@ function listFilesRecursive(dir: string, suffix?: string): string[] {
   return results;
 }
 
-interface ExtractedZones {
+interface ExtractedStructure {
   hasViewport: boolean;
   robotsContent?: string;
-  financeText: string;
-  nonFinanceText: string;
   visibleArchiveText: string;
   links: Array<{ tag: string; attr: string; value: string }>;
 }
 
 function inspectHtmlAst(html: string): {
   parseErrors: string[];
-  extracted: ExtractedZones;
+  extracted: ExtractedStructure;
 } {
   const parseErrors: string[] = [];
   const ast = parse5.parse(html, {
@@ -111,8 +102,6 @@ function inspectHtmlAst(html: string): {
 
   let hasViewport = false;
   let robotsContent: string | undefined;
-  const financeChunks: string[] = [];
-  const nonFinanceChunks: string[] = [];
   const visibleArchiveChunks: string[] = [];
   const links: Array<{ tag: string; attr: string; value: string }> = [];
 
@@ -122,18 +111,13 @@ function inspectHtmlAst(html: string): {
   const walk = (
     node: DefaultTreeAdapterTypes.Node,
     inHead: boolean,
-    inFinanceZone: boolean,
     skipText: boolean,
     skipCode: boolean,
   ): void => {
     if ('value' in node && node.nodeName === '#text') {
-      if (!skipText) {
+      if (!skipText && !skipCode && !inHead) {
         const txt = String(node.value || '');
-        if (txt.trim()) {
-          if (inFinanceZone) financeChunks.push(txt);
-          else nonFinanceChunks.push(txt);
-          if (!skipCode && !inHead) visibleArchiveChunks.push(txt);
-        }
+        if (txt.trim()) visibleArchiveChunks.push(txt);
       }
       return;
     }
@@ -141,7 +125,7 @@ function inspectHtmlAst(html: string): {
     if (!isElement(node)) {
       if ('childNodes' in node && Array.isArray(node.childNodes)) {
         for (const c of node.childNodes) {
-          walk(c, inHead, inFinanceZone, skipText, skipCode);
+          walk(c, inHead, skipText, skipCode);
         }
       }
       return;
@@ -159,8 +143,6 @@ function inspectHtmlAst(html: string): {
         hasViewport = true;
       } else if (mName === 'robots') {
         robotsContent = mContent.trim();
-      } else if (mName === 'description' && mContent.trim()) {
-        nonFinanceChunks.push(mContent);
       }
     }
 
@@ -173,145 +155,22 @@ function inspectHtmlAst(html: string): {
       if (src !== undefined) links.push({ tag, attr: 'src', value: src });
     }
 
-    const explicitZone = (getAttr(node, 'data-privacy-zone') ?? '').toLowerCase();
-    let nextFinance = inFinanceZone || explicitZone === 'finance';
-
-    // Heuristic section check for raw HTML/Markdown sections titled as finance sections
-    if (!nextFinance && (tag === 'section' || tag === 'div')) {
-      const firstHeading = node.childNodes.find(
-        (c) => isElement(c) && /^h[2-6]$/.test(c.tagName.toLowerCase()),
-      );
-      if (firstHeading && isElement(firstHeading)) {
-        const headingText = firstHeading.childNodes
-          .map((c) => ('value' in c && c.nodeName === '#text' ? c.value : ''))
-          .join('');
-        if (isFinanceHeading(headingText)) {
-          nextFinance = true;
-        }
-      }
-    }
-
     for (const c of node.childNodes) {
-      walk(c, nextInHead, nextFinance, nextSkipText, nextSkipCode);
+      walk(c, nextInHead, nextSkipText, nextSkipCode);
     }
   };
 
-  walk(ast, false, false, false, false);
+  walk(ast, false, false, false);
 
   return {
     parseErrors,
     extracted: {
       hasViewport,
       robotsContent,
-      financeText: financeChunks.join('\n'),
-      nonFinanceText: nonFinanceChunks.join('\n'),
       visibleArchiveText: visibleArchiveChunks.join(' '),
       links,
     },
   };
-}
-
-function checkTextPrivacy(params: {
-  text: string;
-  label: string;
-  allowedPlaintext: Set<string>;
-  bundle?: DirectoryBundle;
-  hashIndex?: PrivacyHashIndex;
-  salt?: string;
-  errors: string[];
-}): void {
-  const { text, label, allowedPlaintext, bundle, hashIndex, salt, errors } = params;
-  if (!text.trim()) return;
-
-  for (const m of text.matchAll(PHONE_RE)) {
-    errors.push(`${label}: 휴대전화 번호 노출 [${maskToken(m[0])}]`);
-  }
-  for (const m of text.matchAll(PERSONAL_EMAIL_RE)) {
-    errors.push(`${label}: 개인 이메일 노출 [${maskToken(m[0])}]`);
-  }
-  for (const m of text.matchAll(GENERIC_FAMILY_EVENT_RE)) {
-    errors.push(`${label}: 경조사 성명 노출 [${maskToken(m[0])}]`);
-  }
-
-  if (hashIndex && salt) {
-    const hashHits = scanTextWithHashes(text, hashIndex, salt, allowedPlaintext);
-    for (const hit of hashHits) {
-      errors.push(`${label}: 해시 비공개 인물 노출 [${hit.maskedToken}]`);
-    }
-  }
-
-  if (bundle) {
-    const names = collectPersonNames(bundle).filter((n) => !allowedPlaintext.has(n));
-    const phones = collectPersonPhones(bundle);
-    const emails = collectPersonEmails(bundle);
-
-    for (const ph of phones) {
-      if (text.includes(ph)) {
-        errors.push(`${label}: DB 등록 전화번호 노출 [${maskToken(ph)}]`);
-      }
-    }
-    for (const em of emails) {
-      if (text.toLowerCase().includes(em.toLowerCase())) {
-        errors.push(`${label}: DB 등록 이메일 노출 [${maskToken(em)}]`);
-      }
-    }
-
-    // Track matched ranges so shorter substring aliases don't double-report longer names
-    const matchedRanges: Array<[number, number]> = [];
-    for (const tok of names) {
-      let idx = text.indexOf(tok);
-      while (idx !== -1) {
-        const end = idx + tok.length;
-        const covered = matchedRanges.some(([s, e]) => idx >= s && end <= e);
-        if (!covered) {
-          matchedRanges.push([idx, end]);
-          errors.push(`${label}: 비공개 인물 성명 노출 [${maskToken(tok)}]`);
-        }
-        idx = text.indexOf(tok, idx + tok.length);
-      }
-    }
-  }
-}
-
-function allowedOfficialsForDoc(
-  doc: DocumentRecordV3 | undefined,
-  roles: PersonRole[],
-  nameByPersonId: Map<string, string>,
-  officialsJson: PublicOfficialsJson,
-  currentYm: string,
-): Set<string> {
-  const allowed = new Set<string>();
-  const refDate = doc ? (doc.dates.eventOn ?? doc.dates.publishedOn ?? null) : null;
-  const allowHistorical = Boolean(
-    doc && !doc.dates.eventOn && doc.topicIds.includes('union-history'),
-  );
-
-  // Use roles from DB if available, otherwise public_officials.json (which holds active/historical official terms)
-  if (roles.length > 0 && nameByPersonId.size > 0) {
-    for (const r of roles) {
-      if (r.publicDisclosure !== 'public_official') continue;
-      if (
-        allowHistorical ||
-        isPublicOfficialOn(roles, r.personId, refDate ?? `${currentYm}-01`)
-      ) {
-        const name = nameByPersonId.get(r.personId);
-        if (name) allowed.add(name);
-      }
-    }
-  } else {
-    const targetYm = refDate ? refDate.slice(0, 7) : currentYm;
-    for (const o of officialsJson.officials) {
-      if (!o.name) continue;
-      if (allowHistorical) {
-        allowed.add(o.name);
-        continue;
-      }
-      const fromOk = !o.validFrom || o.validFrom.slice(0, 7) <= targetYm;
-      const toOk = !o.validTo || o.validTo.slice(0, 7) >= targetYm;
-      if (fromOk && toOk) allowed.add(o.name);
-    }
-  }
-  return allowed;
 }
 
 export async function validateSite(
@@ -325,7 +184,8 @@ export async function validateSite(
   const warnings: string[] = [];
 
   // 1. Source Graph validation
-  const graph = loadContentGraph(projectRoot);
+  const contentSource = new FileSystemContentSource(projectRoot);
+  const graph = contentSource.load();
   const coaCfg = readJson<{ accounts: Account[] }>(
     path.join(projectRoot, 'config', 'coa.json'),
   );
@@ -335,7 +195,6 @@ export async function validateSite(
   const publicDir = path.join(projectRoot, 'data', 'public');
 
   // 1b. Historical Branch Annual Settlements validation
-  const contentSource = new FileSystemContentSource(projectRoot);
   const branchValidation = contentSource.validateBranchSettlements(
     unitsCfg.units,
     coaCfg.accounts,
@@ -350,6 +209,19 @@ export async function validateSite(
     errors.push(...studyValidation.errors);
   }
   warnings.push(...studyValidation.warnings);
+
+  const bylawsSuite = contentSource.loadBylawsSuite();
+  const precedents = contentSource.loadStandalonePrecedents();
+  const routeManifest = buildSiteRouteManifest({
+    graph,
+    studyGuides: studyValidation.data,
+    bylawsSuite,
+    precedents,
+  });
+  const contractByRoute = new Map<string, SiteRouteContract>();
+  for (const contract of routeManifest) {
+    contractByRoute.set(contract.route, contract);
+  }
 
   // 2. Load privacy verification material
   const officialsJson = readJson<PublicOfficialsJson>(
@@ -372,12 +244,12 @@ export async function validateSite(
   if (!ciMode && options.repos) {
     bundle = await options.repos.people.getDirectoryBundle();
   }
-  const nameByPersonId = new Map<string, string>();
-  if (bundle) {
-    for (const p of bundle.people) {
-      nameByPersonId.set(p.personId, p.name);
-    }
-  }
+  const verifier: PrivacyVerifierMaterial = {
+    bundle,
+    officialsJson,
+    hashIndex,
+    salt,
+  };
 
   // 3. Validate public ledger JSON math, COA, and formula cells
   let ledgerRecordsChecked = 0;
@@ -404,7 +276,7 @@ export async function validateSite(
     }
   }
 
-  // 4. Scan data/public/*.json strict zero-PII
+  // 4. Scan data/public/*.json strict zero-PII via unified verifyContentPrivacy
   for (const jsonName of [
     'ledger_public.json',
     'org_summary.json',
@@ -412,29 +284,29 @@ export async function validateSite(
   ]) {
     const p = path.join(publicDir, jsonName);
     if (!fs.existsSync(p)) continue;
-    checkTextPrivacy({
-      text: fs.readFileSync(p, 'utf8'),
-      label: `data/public/${jsonName}`,
-      allowedPlaintext: new Set(),
-      bundle,
-      hashIndex,
-      salt,
-      errors,
-    });
+    const findings = verifyContentPrivacy(
+      { format: 'text', content: fs.readFileSync(p, 'utf8'), policy: { mode: 'zero_pii' } },
+      verifier,
+    );
+    for (const f of findings) {
+      errors.push(formatPrivacyFinding(`data/public/${jsonName}`, f));
+    }
   }
   if (fs.existsSync(path.join(publicDir, 'public_officials.json'))) {
     const allowedAllOfficials = new Set(
       officialsJson.officials.map((o) => o.name).filter(Boolean),
     );
-    checkTextPrivacy({
-      text: fs.readFileSync(path.join(publicDir, 'public_officials.json'), 'utf8'),
-      label: 'data/public/public_officials.json',
-      allowedPlaintext: allowedAllOfficials,
-      bundle,
-      hashIndex,
-      salt,
-      errors,
-    });
+    const findings = verifyContentPrivacy(
+      {
+        format: 'text',
+        content: fs.readFileSync(path.join(publicDir, 'public_officials.json'), 'utf8'),
+        policy: { mode: 'allowlist', allowedNames: allowedAllOfficials },
+      },
+      verifier,
+    );
+    for (const f of findings) {
+      errors.push(formatPrivacyFinding('data/public/public_officials.json', f));
+    }
   }
 
   const branchSettlementsPath = path.join(
@@ -444,15 +316,17 @@ export async function validateSite(
     'branch-settlements.json',
   );
   if (fs.existsSync(branchSettlementsPath)) {
-    checkTextPrivacy({
-      text: fs.readFileSync(branchSettlementsPath, 'utf8'),
-      label: '_source/accounting/branch-settlements.json',
-      allowedPlaintext: new Set(),
-      bundle,
-      hashIndex,
-      salt,
-      errors,
-    });
+    const findings = verifyContentPrivacy(
+      {
+        format: 'text',
+        content: fs.readFileSync(branchSettlementsPath, 'utf8'),
+        policy: { mode: 'zero_pii' },
+      },
+      verifier,
+    );
+    for (const f of findings) {
+      errors.push(formatPrivacyFinding('_source/accounting/branch-settlements.json', f));
+    }
   }
 
   // 5. Inspect built _site/
@@ -476,14 +350,21 @@ export async function validateSite(
   if (!sitemapContent) {
     errors.push('_site/sitemap.xml 파일이 없습니다.');
   }
+  const robotsTxtPath = path.join(siteDir, 'robots.txt');
+  const robotsTxt = fs.existsSync(robotsTxtPath)
+    ? fs.readFileSync(robotsTxtPath, 'utf8')
+    : '';
+  const sitemapBaseMatch = robotsTxt.match(/^Sitemap:\s*(\S+?)\/sitemap\.xml\s*$/m);
+  const sitemapBaseUrl = (sitemapBaseMatch?.[1] ?? SITE_BASE_URL).replace(/\/+$/, '');
+  const sitemapLocSet = new Set(
+    [...sitemapContent.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]!.trim()),
+  );
 
   const docByRoute = new Map<string, DocumentRecordV3>();
   for (const doc of graph.documents) {
     docByRoute.set(doc.route, doc);
   }
-  const studyByRoute = new Map<string, (typeof studyValidation.data)[number]>();
   for (const guide of studyValidation.data) {
-    studyByRoute.set(guide.manifest.route, guide);
     const parentDoc = graph.documentsById.get(guide.manifest.parentKnowledgeId);
     if (parentDoc) {
       docByRoute.set(guide.manifest.route, parentDoc);
@@ -495,111 +376,77 @@ export async function validateSite(
     ? fs.readFileSync(publicLinksJsPath, 'utf8')
     : '';
 
-  // Enforce document visibility contracts
-  for (const doc of graph.documents) {
-    const builtFile = path.join(siteDir, ...doc.route.split('/'));
-    if (doc.workflow.visibility === 'internal_only') {
-      if (fs.existsSync(builtFile)) {
-        errors.push(`internal_only 문서가 공개 빌드에 포함되었습니다: ${doc.route}`);
-      }
-      if (sitemapContent.includes(doc.route)) {
-        errors.push(`internal_only 문서가 sitemap.xml에 노출되었습니다: ${doc.route}`);
-      }
-      if (publicLinksJsContent.includes(`"${doc.id}"`)) {
-        errors.push(`internal_only 문서가 public_links.js에 포함되었습니다: ${doc.id}`);
-      }
-    } else if (doc.workflow.visibility === 'unlisted') {
-      if (!fs.existsSync(builtFile)) {
-        errors.push(`unlisted 문서 HTML이 빌드되지 않았습니다: ${doc.route}`);
-      }
-      if (sitemapContent.includes(doc.route)) {
-        errors.push(`unlisted 문서가 sitemap.xml에 노출되었습니다: ${doc.route}`);
-      }
-    } else {
-      if (!fs.existsSync(builtFile)) {
-        errors.push(`public 문서 HTML이 빌드되지 않았습니다: ${doc.route}`);
-      }
-      const routeInSitemap =
-        sitemapContent.includes(doc.route) ||
-        sitemapContent.includes(encodeURI(doc.route));
-      if (!routeInSitemap) {
-        errors.push(`public 문서가 sitemap.xml에 누락되었습니다: ${doc.route}`);
-      }
-    }
-  }
-
-  const hasBylawsLaw = fs.existsSync(
-    path.join(projectRoot, '_source', 'union', 'bylaws-law.json'),
-  );
-  const hasBylawsRevision = fs.existsSync(
-    path.join(projectRoot, '_source', 'union', 'bylaws-revision.json'),
-  );
-  const unlistedUnionRoutes: string[] = [];
-  if (hasBylawsLaw) unlistedUnionRoutes.push('union/bylaws-law.html');
-  if (hasBylawsRevision) {
-    unlistedUnionRoutes.push(
-      'union/bylaws-revision-diff.html',
-      'union/bylaws-revision-full.html',
-    );
-  }
-  const unlistedUnionSet = new Set(unlistedUnionRoutes);
-
-  for (const unlRoute of unlistedUnionRoutes) {
-    const builtPath = path.join(siteDir, ...unlRoute.split('/'));
-    if (!fs.existsSync(builtPath)) {
-      errors.push(`unlisted 문서 HTML이 빌드되지 않았습니다: ${unlRoute}`);
-    }
-    const baseName = path.posix.basename(unlRoute);
-    if (sitemapContent.includes(baseName)) {
-      errors.push(`unlisted 문서가 sitemap.xml에 노출되었습니다: ${unlRoute}`);
-    }
-  }
-
-  // Enforce study guide build & indexing contracts
-  for (const guide of studyValidation.data) {
-    const parentDoc = graph.documentsById.get(guide.manifest.parentKnowledgeId);
-    if (parentDoc?.workflow.visibility === 'internal_only') continue;
-
-    const builtPath = path.join(siteDir, ...guide.manifest.route.split('/'));
-    if (!fs.existsSync(builtPath)) {
-      errors.push(`학습자료 HTML이 빌드되지 않았습니다: ${guide.manifest.route}`);
-    }
-    const expectsNoindex =
-      Boolean(guide.manifest.robots?.toLowerCase().includes('noindex')) ||
-      parentDoc?.workflow.visibility === 'unlisted';
+  // Enforce unified route manifest contracts (documents, study guides, bylaws suite, precedents)
+  for (const contract of routeManifest) {
+    const builtFile = path.join(siteDir, ...contract.route.split('/'));
+    const canonicalLoc = canonicalUrlForRoute(contract.route, sitemapBaseUrl);
     const routeInSitemap =
-      sitemapContent.includes(guide.manifest.route) ||
-      sitemapContent.includes(encodeURI(guide.manifest.route));
-    if (expectsNoindex && routeInSitemap) {
-      errors.push(`noindex 학습자료가 sitemap.xml에 노출되었습니다: ${guide.manifest.route}`);
-    } else if (!expectsNoindex && !routeInSitemap) {
-      errors.push(`공개 학습자료가 sitemap.xml에 누락되었습니다: ${guide.manifest.route}`);
+      sitemapLocSet.has(canonicalLoc) ||
+      sitemapLocSet.has(encodeURI(canonicalLoc)) ||
+      sitemapContent.includes(contract.route) ||
+      sitemapContent.includes(encodeURI(contract.route)) ||
+      (contract.linkRestriction === 'all_public_pages' &&
+        sitemapContent.includes(path.posix.basename(contract.route)));
+
+    if (contract.mustNotExist && fs.existsSync(builtFile)) {
+      errors.push(`internal_only 문서가 공개 빌드에 포함되었습니다: ${contract.route}`);
+    }
+    if (contract.mustExist && !fs.existsSync(builtFile)) {
+      if (contract.kind === 'study_guide') {
+        errors.push(`학습자료 HTML이 빌드되지 않았습니다: ${contract.route}`);
+      } else if (contract.visibility === 'unlisted') {
+        errors.push(`unlisted 문서 HTML이 빌드되지 않았습니다: ${contract.route}`);
+      } else {
+        errors.push(`public 문서 HTML이 빌드되지 않았습니다: ${contract.route}`);
+      }
+    }
+    if (!contract.includeInSitemap && routeInSitemap) {
+      if (contract.visibility === 'internal_only') {
+        errors.push(`internal_only 문서가 sitemap.xml에 노출되었습니다: ${contract.route}`);
+      } else if (contract.kind === 'study_guide') {
+        errors.push(`noindex 학습자료가 sitemap.xml에 노출되었습니다: ${contract.route}`);
+      } else {
+        errors.push(`unlisted 문서가 sitemap.xml에 노출되었습니다: ${contract.route}`);
+      }
+    } else if (contract.includeInSitemap && !routeInSitemap) {
+      if (contract.kind === 'study_guide') {
+        errors.push(`공개 학습자료가 sitemap.xml에 누락되었습니다: ${contract.route}`);
+      } else {
+        errors.push(`public 문서가 sitemap.xml에 누락되었습니다: ${contract.route}`);
+      }
+    }
+    if (
+      contract.forbidInPublicLinksJs &&
+      contract.docId &&
+      publicLinksJsContent.includes(`"${contract.docId}"`)
+    ) {
+      errors.push(`internal_only 문서가 public_links.js에 포함되었습니다: ${contract.docId}`);
     }
   }
 
-  // Active union officials allowlist (for /union/index.html: active union officers including external auditor)
-  const activeOfficialNames = new Set(
-    officialsJson.officials
-      .filter((o) => isActiveUnionOfficialForPortal(o, currentYm))
-      .map((o) => o.name),
+  const allPublicForbiddenContracts = routeManifest.filter(
+    (c) => c.linkRestriction === 'all_public_pages',
+  );
+  const indexOnlyForbiddenContracts = routeManifest.filter(
+    (c) => c.linkRestriction === 'index_only',
   );
 
   // Union of allowed officials across listed public docs (for archive index pages)
   const allPublicDocOfficialNames = new Set<string>();
   for (const doc of graph.listedDocuments) {
-    const docAllowed = allowedOfficialsForDoc(
-      doc,
-      bundle?.roles ?? [],
-      nameByPersonId,
-      officialsJson,
-      currentYm,
+    const docAllowed = resolveAllowedOfficialNames(
+      {
+        mode: 'tiered_public_activity',
+        refDate: doc.dates.eventOn ?? doc.dates.publishedOn ?? null,
+        currentYm,
+        allowHistoricalOfficials: Boolean(
+          !doc.dates.eventOn && doc.topicIds.includes('union-history'),
+        ),
+      },
+      verifier,
     );
     for (const n of docAllowed) allPublicDocOfficialNames.add(n);
   }
-
-  const unlistedRoutes = graph.documents
-    .filter((d) => d.workflow.visibility === 'unlisted')
-    .map((d) => path.posix.basename(d.route));
 
   // Scan all HTML files in _site/
   const htmlFiles = listFilesRecursive(siteDir, '.html');
@@ -607,6 +454,7 @@ export async function validateSite(
 
   for (const htmlFile of htmlFiles) {
     const relPosix = path.relative(siteDir, htmlFile).replace(/\\/g, '/');
+    const fileDir = path.dirname(htmlFile);
     const rawHtml = fs.readFileSync(htmlFile, 'utf8');
     const { parseErrors, extracted } = inspectHtmlAst(rawHtml);
 
@@ -618,48 +466,62 @@ export async function validateSite(
     }
 
     const doc = docByRoute.get(relPosix);
-    const studyItem = studyByRoute.get(relPosix);
-    if (studyItem?.manifest.robots) {
+    const contract = contractByRoute.get(relPosix);
+    if (contract?.expectedRobots) {
       const actualRobots = (extracted.robotsContent ?? '').replace(/\s+/g, '');
-      const expectedRobots = studyItem.manifest.robots.replace(/\s+/g, '');
+      const expectedRobots = contract.expectedRobots.replace(/\s+/g, '');
       if (actualRobots !== expectedRobots) {
-        errors.push(
-          `${relPosix}: 학습자료 robots 메타가 일치하지 않습니다 (기대: "${expectedRobots}", 실제: "${actualRobots}")`,
-        );
-      }
-    } else if (doc?.workflow.visibility === 'unlisted' || unlistedUnionSet.has(relPosix)) {
-      const robots = (extracted.robotsContent ?? '').replace(/\s+/g, '');
-      if (robots !== 'noindex,follow') {
-        errors.push(`${relPosix}: unlisted 문서는 robots="noindex,follow" 여야 합니다.`);
+        if (contract.kind === 'study_guide') {
+          errors.push(
+            `${relPosix}: 학습자료 robots 메타가 일치하지 않습니다 (기대: "${expectedRobots}", 실제: "${actualRobots}")`,
+          );
+        } else {
+          errors.push(`${relPosix}: unlisted 문서는 robots="${expectedRobots}" 여야 합니다.`);
+        }
       }
     }
 
-    if (!unlistedUnionSet.has(relPosix)) {
-      for (const unlRoute of unlistedUnionRoutes) {
-        const unlBase = path.posix.basename(unlRoute);
-        if (extracted.links.some((lk) => lk.value.includes(unlBase))) {
+    if (contract?.linkRestriction !== 'all_public_pages') {
+      for (const forbidden of allPublicForbiddenContracts) {
+        const fBase = path.posix.basename(forbidden.route);
+        if (extracted.links.some((lk) => lk.value.includes(fBase))) {
           errors.push(
-            `${relPosix}: 공개 페이지에 unlisted 문서(${unlRoute}) 링크가 포함되었습니다.`,
+            `${relPosix}: 공개 페이지에 unlisted 문서(${forbidden.route}) 링크가 포함되었습니다.`,
           );
         }
       }
     }
 
-    // Ensure archive index pages don't link unlisted docs
-    if (
+    // Ensure archive/home index pages don't link index-restricted unlisted docs or precedents
+    const isIndexPage =
       relPosix === 'index.html' ||
       relPosix === 'archive/index.html' ||
-      CATEGORY_REGISTRY.some((c) => relPosix === `${c.directory}/index.html`)
-    ) {
-      for (const unlName of unlistedRoutes) {
-        if (extracted.links.some((lk) => lk.value.includes(unlName))) {
-          errors.push(`${relPosix}: 목록 페이지에 unlisted 문서(${unlName}) 링크가 포함되었습니다.`);
+      CATEGORY_REGISTRY.some((c) => relPosix === `${c.directory}/index.html`);
+    if (isIndexPage) {
+      for (const forbidden of indexOnlyForbiddenContracts) {
+        const fBase = path.posix.basename(forbidden.route);
+        const hits = extracted.links.some((lk) => {
+          const clean = lk.value.trim().split('#')[0]!.split('?')[0]!;
+          if (!clean || /^(https?:|mailto:|tel:|data:)/i.test(clean)) return false;
+          let decoded = clean;
+          try {
+            decoded = decodeURIComponent(clean);
+          } catch {
+            // keep clean
+          }
+          const resolvedFromSite = path
+            .relative(siteDir, path.resolve(fileDir, decoded))
+            .replace(/\\/g, '/');
+          if (resolvedFromSite === forbidden.route) return true;
+          return forbidden.kind !== 'study_guide' && lk.value.includes(fBase);
+        });
+        if (hits) {
+          errors.push(`${relPosix}: 목록 페이지에 unlisted 문서(${fBase}) 링크가 포함되었습니다.`);
         }
       }
     }
 
     // Verify links and check unsafe schemes
-    const fileDir = path.dirname(htmlFile);
     for (const lk of extracted.links) {
       const rawVal = lk.value.trim();
       if (!rawVal || rawVal.startsWith('#')) continue;
@@ -706,61 +568,43 @@ export async function validateSite(
       }
     }
 
-    // Dual-zone privacy verification on built HTML
-    if (relPosix === 'index.html' || relPosix.startsWith('accounting/')) {
-      checkTextPrivacy({
-        text: `${extracted.financeText}\n${extracted.nonFinanceText}`,
-        label: relPosix,
-        allowedPlaintext: new Set(),
-        bundle,
-        hashIndex,
-        salt,
-        errors,
-      });
+    // Dual-zone privacy verification on built HTML via unified verifyContentPrivacy
+    let policy: PrivacyZonePolicy | null = null;
+    if (
+      relPosix === 'index.html' ||
+      relPosix.startsWith('accounting/') ||
+      relPosix.startsWith('archive/precedents/')
+    ) {
+      policy = { mode: 'zero_pii' };
     } else if (relPosix.startsWith('union/')) {
-      const unionAllowed = relPosix === 'union/index.html' ? activeOfficialNames : new Set<string>();
-      checkTextPrivacy({
-        text: `${extracted.financeText}\n${extracted.nonFinanceText}`,
-        label: relPosix,
-        allowedPlaintext: unionAllowed,
-        bundle,
-        hashIndex,
-        salt,
-        errors,
-      });
+      policy =
+        relPosix === 'union/index.html'
+          ? { mode: 'active_portal_officials', currentYm }
+          : { mode: 'zero_pii' };
     } else if (relPosix.startsWith('archive/')) {
-      // Finance zones inside archive docs allow ZERO names
-      checkTextPrivacy({
-        text: extracted.financeText,
-        label: `${relPosix} [finance-zone]`,
-        allowedPlaintext: new Set(),
-        bundle,
-        hashIndex,
-        salt,
-        errors,
-      });
-
       const isIndex =
         relPosix === 'archive/index.html' ||
         CATEGORY_REGISTRY.some((c) => relPosix === `${c.directory}/index.html`);
-      const nonFinanceAllowed = isIndex
-        ? allPublicDocOfficialNames
-        : allowedOfficialsForDoc(
-            doc,
-            bundle?.roles ?? [],
-            nameByPersonId,
-            officialsJson,
+      policy = isIndex
+        ? { mode: 'allowlist', allowedNames: allPublicDocOfficialNames }
+        : {
+            mode: 'tiered_public_activity',
+            refDate: doc ? (doc.dates.eventOn ?? doc.dates.publishedOn ?? null) : null,
             currentYm,
-          );
-      checkTextPrivacy({
-        text: extracted.nonFinanceText,
-        label: relPosix,
-        allowedPlaintext: nonFinanceAllowed,
-        bundle,
-        hashIndex,
-        salt,
-        errors,
-      });
+            allowHistoricalOfficials: Boolean(
+              doc && !doc.dates.eventOn && doc.topicIds.includes('union-history'),
+            ),
+          };
+    }
+
+    if (policy) {
+      const findings = verifyContentPrivacy(
+        { format: 'html', content: rawHtml, policy },
+        verifier,
+      );
+      for (const f of findings) {
+        errors.push(formatPrivacyFinding(relPosix, f));
+      }
     }
   }
 

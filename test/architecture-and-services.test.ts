@@ -9,15 +9,36 @@ import {
   summarizeAnnualCoa,
   validateLedgerRecords,
 } from '../src/domain/accounting.js';
-import { auditDocumentPrivacy } from '../src/domain/privacy.js';
-import type { Account, DirectoryBundle, LedgerEntry } from '../src/domain/types.js';
+import type { ContentGraph } from '../src/domain/content-graph.js';
+import type { KgNode } from '../src/domain/decision-ontology.js';
+import {
+  classifyGovernanceRoles,
+  DEFAULT_STATUTORY_ORGANS,
+  formatRoleScopeLabel,
+} from '../src/domain/organ-governance.js';
+import { verifyContentPrivacy } from '../src/domain/privacy.js';
+import {
+  buildPublicProjectionSnapshot,
+  isActiveUnionOfficialForPortal,
+} from '../src/domain/public-projection.js';
+import {
+  buildSiteRouteManifest,
+  getSitemapRoutes,
+} from '../src/domain/site-routes.js';
+import type { Account, DirectoryBundle, DocumentRecordV3, LedgerEntry, Unit } from '../src/domain/types.js';
 import { runPrivacyAudit } from '../src/services/audit-privacy.js';
+import { syncDecisionGraph } from '../src/services/decision-sync.js';
 import { exportDirectoryMarkdown } from '../src/services/export-markdown.js';
 import { exportPublicProjection } from '../src/services/export-public.js';
 import { MemberService } from '../src/services/member-service.js';
 import { syncMasterConfig } from '../src/services/sync-config.js';
 import { syncLedgerFromFile } from '../src/services/sync-ledger.js';
 import { LocalFileStorage } from '../src/storage/blob-storage.js';
+import { InMemoryContentSource } from '../src/storage/content-source.js';
+import type {
+  DecisionRepositories,
+  WorkMdVault,
+} from '../src/storage/decision-repositories.js';
 import { openSqliteConnection } from '../src/storage/sqlite/client.js';
 import { migrateSqlite } from '../src/storage/sqlite/migrate.js';
 import { SqliteUnionRepositories } from '../src/storage/sqlite/repositories.js';
@@ -71,6 +92,196 @@ test('아키텍처 경계: domain은 I/O·DB·상위 계층을 import하지 않�
       );
     }
   }
+
+  const decisionSyncSrc = await fs.readFile(
+    path.join(REPO_ROOT, 'src', 'services', 'decision-sync.ts'),
+    'utf8',
+  );
+  assert.ok(
+    !/from\s+['"]node:fs/.test(decisionSyncSrc),
+    'src/services/decision-sync.ts 는 node:fs 대신 ContentSource 포트를 사용해야 합니다.',
+  );
+});
+
+test('InMemoryContentSource는 파일시스템 없이 buildSiteRouteManifest·getSitemapRoutes·syncDecisionGraph를 구동한다', async () => {
+  const makeDoc = (
+    id: string,
+    route: string,
+    visibility: 'public' | 'unlisted' | 'internal_only',
+  ): DocumentRecordV3 => ({
+    id,
+    category: 'notice',
+    route,
+    title: `테스트 문서 ${id}`,
+    summary: '요약',
+    dates: {
+      publishedOn: '2026-05-01',
+      modifiedOn: '2026-05-01',
+      reviewedOn: '2026-05-01',
+    },
+    workflow: { status: 'final', visibility },
+    topicIds: ['working-conditions'],
+    evidence: {
+      count: 0,
+      note: '',
+      noteVisibility: 'public',
+      sourceIds: [],
+      complete: true,
+    },
+    relatedDocumentIds: [],
+    displayOrder: 1,
+    presentation: { print: {} },
+  });
+
+  const pubDoc = makeDoc('notice:pub-1', 'archive/notice/pub-1.html', 'public');
+  const unlDoc = makeDoc('notice:unl-1', 'archive/notice/unl-1.html', 'unlisted');
+  const intDoc = makeDoc('notice:int-1', 'archive/notice/int-1.html', 'internal_only');
+  const docs = [pubDoc, unlDoc, intDoc];
+  const graph: ContentGraph = {
+    schemaVersion: 3,
+    projectRoot: '/virtual',
+    documents: docs,
+    listedDocuments: [pubDoc],
+    documentsById: new Map(docs.map((d) => [d.id, d])),
+    topicsById: new Map(),
+    sourcesById: new Map(),
+    sourcePathsById: new Map(),
+    momSourcesById: new Map(),
+  };
+
+  const bylawsRaw = [
+    '---',
+    'title: "테스트 규약"',
+    'enactedOn: "2020-02-20"',
+    'amendedOn: "2025-12-05"',
+    '---',
+    '# 규약',
+    '## 제1장 총칙',
+    '**제1조(명칭)** 이 조합은 테스트 조합이라 칭한다.',
+  ].join('\n');
+
+  const contentSource = new InMemoryContentSource({
+    graph,
+    documentSources: {
+      [pubDoc.id]: {
+        docId: pubDoc.id,
+        content: '<p>본문</p>',
+        format: 'html',
+        relLabel: '_source/notice/pub-1.html',
+      },
+    },
+    bylawsSuite: {
+      bylawsRaw,
+      bylawsLaw: {
+        meta: {
+          title: '법령비교',
+          subtitle: '테스트',
+          bylawsEnactedOn: '2020-02-20',
+          bylawsAmendedOn: '2025-12-05',
+          lawName: '노조법',
+          lawEffectiveOn: '2026-03-10',
+          lawMst: '1',
+          decreeName: '시행령',
+          decreeEffectiveOn: '2026-03-10',
+          decreeMst: '2',
+          verifiedOn: '2026-05-01',
+          disclaimer: '',
+        },
+        amendment2026Highlights: [],
+        mandatoryItems: [],
+        comparisons: [],
+        tftChecklist: [],
+        chapterMapping: [],
+      },
+    },
+    precedents: [
+      {
+        slug: 'sample-prec',
+        filename: 'sample-prec.html',
+        route: 'archive/precedents/sample-prec.html',
+        relPath: '_source/precedents/sample-prec.html',
+        html: '<!DOCTYPE html><html></html>',
+      },
+    ],
+  });
+
+  assert.equal(contentSource.readDocumentSource(pubDoc.id)?.content, '<p>본문</p>');
+  assert.equal(contentSource.readDocumentSource(intDoc.id), null);
+
+  const manifest = buildSiteRouteManifest({
+    graph: contentSource.load(),
+    studyGuides: contentSource.loadStudyGuides(),
+    bylawsSuite: contentSource.loadBylawsSuite(),
+    precedents: contentSource.loadStandalonePrecedents(),
+    months: ['2026-05'],
+    years: [2026],
+  });
+  const sitemapRoutes = getSitemapRoutes(manifest);
+
+  assert.ok(sitemapRoutes.includes('archive/notice/pub-1.html'));
+  assert.ok(sitemapRoutes.includes('union/bylaws.html'));
+  assert.ok(sitemapRoutes.includes('accounting/reports/monthly/2026-05.html'));
+  assert.ok(!sitemapRoutes.includes('archive/notice/unl-1.html'));
+  assert.ok(!sitemapRoutes.includes('archive/notice/int-1.html'));
+  assert.ok(!sitemapRoutes.includes('union/bylaws-law.html'));
+  assert.ok(!sitemapRoutes.includes('archive/precedents/sample-prec.html'));
+
+  const intContract = manifest.find((c) => c.route === intDoc.route);
+  assert.equal(intContract?.mustNotExist, true);
+  assert.equal(intContract?.forbidInPublicLinksJs, true);
+  const lawContract = manifest.find((c) => c.route === 'union/bylaws-law.html');
+  assert.equal(lawContract?.linkRestriction, 'all_public_pages');
+  const precContract = manifest.find((c) => c.route === 'archive/precedents/sample-prec.html');
+  assert.equal(precContract?.linkRestriction, 'index_only');
+  assert.equal(precContract?.expectedRobots, 'noindex,follow');
+
+  let capturedNodes: KgNode[] = [];
+  const fakeVault: WorkMdVault = {
+    rootDir: '/virtual-vault',
+    listCases: async () => [],
+    readCase: async () => null,
+    writeCaseIfMissing: async () => false,
+    saveCase: async () => {},
+    upsertCaseAction: async () => {
+      throw new Error('unused');
+    },
+    addSuppressedEdge: async () => {
+      throw new Error('unused');
+    },
+    listDocs: async () => [],
+    readDocByRelPath: async () => null,
+    readDocById: async () => null,
+    writeDoc: async () => 'written',
+    readManifest: async () => null,
+    writeManifest: async () => {},
+  };
+  const fakeDecisionRepos: DecisionRepositories = {
+    replaceGraph: async ({ nodes }) => {
+      capturedNodes = nodes;
+    },
+    listNodes: async () => capturedNodes,
+    findNode: async () => null,
+    listEdges: async () => [],
+    searchChunks: async () => [],
+    searchNodes: async () => [],
+    listChunks: async () => [],
+    listChunksByDoc: async () => [],
+    getLatestSyncRun: async () => null,
+  };
+
+  const syncStats = await syncDecisionGraph({
+    mdVault: fakeVault,
+    decisionRepos: fakeDecisionRepos,
+    contentSource,
+    nowIso: '2026-05-01T00:00:00.000Z',
+  });
+  assert.ok(syncStats.nodesCount > 0);
+  assert.ok(
+    capturedNodes.some(
+      (n) => n.kind === 'norm' && n.props.tier === 'union_bylaws' && n.label.includes('명칭'),
+    ),
+    'InMemoryContentSource.loadBylawsSuite()에서 읽은 규약 조항이 KG 노드로 적재되어야 합니다.',
+  );
 });
 
 test('직책 공개 등급 가드, Blob 트랜잭션 보상 정리, 마스터 설정 동기화 및 문서-거래 연결 해제를 검증한다', async () => {
@@ -349,10 +560,13 @@ test('runPrivacyAudit는 읽기 전용(.env 미생성)이며 해시 누락·HTML
       '<p>홍길동 노출</p>',
       '</body></html>',
     ].join('\n');
-    const htmlFindings = auditDocumentPrivacy(
-      { isHtml: true, eventOn: '2026-05-01' },
-      htmlWithBlocks,
-      testBundle,
+    const htmlFindings = verifyContentPrivacy(
+      {
+        format: 'html',
+        content: htmlWithBlocks,
+        policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
+      },
+      { bundle: testBundle },
     );
     assert.equal(htmlFindings.length, 1);
     assert.equal(htmlFindings[0]!.line, 6);
@@ -513,4 +727,284 @@ test('exportDirectoryMarkdown은 외부감사(auditor)를 현 임기 임원 표�
     conn.close();
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test('classifyGovernanceRoles와 buildPublicProjectionSnapshot은 SQLite 없이 직책 분류·opCommitteeSeat·비식별 공개 투영을 수행한다', () => {
+  const units: Unit[] = [
+    {
+      code: 'AY',
+      name: '안양',
+      officialName: '안양지부',
+      shortName: '안물',
+      fullName: '우체국물류지원단 물류노동조합 안양지부',
+      status: 'active',
+      openedOn: '2023-01',
+      closedOn: null,
+      ledgerSheet: '원장_안물',
+      rawDir: '_raw/AY',
+      note: '',
+    },
+  ];
+  const bundle: DirectoryBundle = {
+    people: [
+      { personId: 'M-9001', kind: 'member', name: '홍길동', phone: '010-1234-5678', email: '', status: 'active', note: '' },
+      { personId: 'M-9002', kind: 'member', name: '김철수', phone: '', email: '', status: 'active', note: '' },
+      { personId: 'E-9001', kind: 'external', name: '이영희', phone: '', email: '', status: 'active', note: '' },
+      { personId: 'E-9002', kind: 'external', name: '박민수', phone: '', email: '', status: 'active', note: '' },
+    ],
+    members: [
+      {
+        personId: 'M-9001',
+        kind: 'member',
+        name: '홍길동',
+        phone: '010-1234-5678',
+        email: '',
+        status: 'active',
+        note: '',
+        unitCode: 'AY',
+        birthDate: '900101',
+        shift: '주간',
+        employmentType: '공무직',
+        firstJoinedOn: '2026-01-01',
+        joinedOn: '2026-01-01',
+        leftOn: '',
+        memberWish: '',
+        applicationDocKey: '',
+      },
+      {
+        personId: 'M-9002',
+        kind: 'member',
+        name: '김철수',
+        phone: '',
+        email: '',
+        status: 'active',
+        note: '',
+        unitCode: 'AY',
+        birthDate: '910202',
+        shift: '야간',
+        employmentType: '기간제',
+        firstJoinedOn: '2026-02-01',
+        joinedOn: '2026-02-01',
+        leftOn: '',
+        memberWish: '',
+        applicationDocKey: '',
+      },
+    ],
+    externals: [
+      { personId: 'E-9001', kind: 'external', name: '이영희', phone: '', email: '', status: 'active', note: '', org: '연대노조', category: '연대노조' },
+      { personId: 'E-9002', kind: 'external', name: '박민수', phone: '', email: '', status: 'active', note: '', org: '회계법인', category: '외부전문가' },
+    ],
+    membershipEvents: [
+      {
+        eventId: 'EV-1',
+        personId: 'M-9001',
+        eventType: 'join',
+        eventDate: '2026-01-10',
+        fromUnit: null,
+        toUnit: 'AY',
+        reasonCategory: '',
+        rejoinCategory: '',
+        reason: '',
+        docMdPath: '',
+        refundTxId: null,
+      },
+    ],
+    memberDocuments: [],
+    aliases: [],
+    roles: [
+      {
+        roleId: 'R-1',
+        personId: 'M-9001',
+        org: '본조',
+        title: '위원장',
+        publicDisclosure: 'public_official',
+        validFrom: '2026-01-01',
+        validTo: null,
+        isPrimary: true,
+        roleScope: 'executive',
+        sortOrder: 1,
+      },
+      {
+        roleId: 'R-2',
+        personId: 'M-9002',
+        org: '본조',
+        title: '소통간사',
+        publicDisclosure: 'masked',
+        validFrom: '2026-01-01',
+        validTo: null,
+        isPrimary: false,
+        roleScope: 'staff_rotating',
+        sortOrder: 20,
+      },
+      {
+        roleId: 'R-3',
+        personId: 'M-9002',
+        org: '본조',
+        title: '기타위원',
+        publicDisclosure: 'public_official',
+        validFrom: '2026-01-01',
+        validTo: null,
+        isPrimary: false,
+        roleScope: 'other',
+        sortOrder: 30,
+      },
+      {
+        roleId: 'R-4',
+        personId: 'M-9001',
+        org: '본조',
+        title: '전임지부장',
+        publicDisclosure: 'public_official',
+        validFrom: '2024-01-01',
+        validTo: '2025-12-31',
+        isPrimary: false,
+        roleScope: 'branch_head',
+        sortOrder: 40,
+      },
+      {
+        roleId: 'R-5',
+        personId: 'E-9001',
+        org: '연대노조',
+        title: '단장',
+        publicDisclosure: 'public_official',
+        validFrom: '2026-01-01',
+        validTo: null,
+        isPrimary: true,
+        roleScope: 'external_rep',
+        sortOrder: 200,
+      },
+      {
+        roleId: 'R-6',
+        personId: 'E-9002',
+        org: '회계법인',
+        title: '외부감사',
+        publicDisclosure: 'public_official',
+        validFrom: '2026-01-01',
+        validTo: null,
+        isPrimary: true,
+        roleScope: 'auditor',
+        sortOrder: 60,
+      },
+    ],
+    stripTokens: { honorifics: [], modifiers: [], titles: [] },
+    privacy: { forbiddenNames: ['홍길동', '김철수', '이영희', '박민수'], targetMask: {}, exactNoteReplacements: {} },
+    idToName: { 'M-9001': '홍길동', 'M-9002': '김철수', 'E-9001': '이영희', 'E-9002': '박민수' },
+    organs: DEFAULT_STATUTORY_ORGANS,
+    organMemberships: [
+      {
+        membershipId: 'OM-1',
+        organCode: 'OP_COMMITTEE',
+        personId: 'M-9001',
+        roleId: 'R-1',
+        seatType: 'chair',
+        seatTitle: '위원장',
+        termLabel: '제3기',
+        validFrom: '2026-01-01',
+        validTo: null,
+        endedOn: null,
+        endReason: '',
+        sortOrder: 1,
+        note: '',
+      },
+      {
+        membershipId: 'OM-2',
+        organCode: 'OP_COMMITTEE',
+        personId: 'M-9002',
+        roleId: 'R-2',
+        seatType: 'observer',
+        seatTitle: '소통간사',
+        termLabel: '제3기',
+        validFrom: '2026-01-01',
+        validTo: null,
+        endedOn: null,
+        endReason: '',
+        sortOrder: 2,
+        note: '',
+      },
+    ],
+  };
+
+  const classified = classifyGovernanceRoles(bundle);
+  assert.deepEqual(
+    classified.activeOfficers.map((r) => r.roleId),
+    ['R-1', 'R-6'],
+  );
+  assert.deepEqual(
+    classified.rotatingStaff.map((r) => r.roleId),
+    ['R-2'],
+  );
+  assert.deepEqual(
+    classified.historicalUnionRoles.map((r) => r.roleId),
+    ['R-4'],
+  );
+  assert.deepEqual(
+    classified.externalRoles.map((r) => r.roleId),
+    ['R-5'],
+  );
+  assert.equal(formatRoleScopeLabel('auditor'), '감사');
+  assert.equal(formatRoleScopeLabel(undefined, '임원'), '임원');
+
+  const ledgerEntries: LedgerEntry[] = [
+    {
+      txId: 'AY-2026-001',
+      unitCode: 'AY',
+      unitName: '안물',
+      year: 2026,
+      ym: '2026-05',
+      date: '2026-05-01',
+      gubun: '지출',
+      gwan: '조합원복지·연대비',
+      hang: '경조',
+      mok: '경조사',
+      expType: '계좌이체',
+      fund: '일반회계',
+      target: '홍길동',
+      attrYm: '2026-05',
+      inc: 0,
+      exp: 50000,
+      unitBal: -50000,
+      note: '홍길동 경조 지원',
+      memo: '',
+    },
+  ];
+
+  const snapshot = buildPublicProjectionSnapshot({
+    units,
+    bundle,
+    ledgerEntries,
+    docLinks: [{ docId: 'mom:202605', txId: 'AY-2026-001', relationNote: '승인', createdAt: '2026-05-01' }],
+    salt: 'pure-projection-test-salt',
+    nowIso: '2026-05-10T12:00:00.000Z',
+  });
+
+  assert.equal(snapshot.ledger.meta.syncedAt, '2026-05-10T12:00:00');
+  assert.ok(!snapshot.ledger.records[0]!.target.includes('홍길동'));
+  assert.ok(!snapshot.ledger.records[0]!.note.includes('홍길동'));
+  assert.equal(snapshot.orgSummary.totalActive, 2);
+  assert.deepEqual(snapshot.orgSummary.units[0]!.byEmployment, { 공무직: 1, 기간제: 1 });
+  assert.deepEqual(snapshot.orgSummary.monthlyFlows, [
+    { ym: '2026-01', joins: 1, rejoins: 0, withdraws: 0, transfers: 0 },
+  ]);
+
+  const byRoleId = new Map(snapshot.officials.officials.map((o) => [o.roleId, o]));
+  assert.equal(byRoleId.get('R-1')?.opCommitteeSeat, 'chair');
+  assert.equal(byRoleId.get('R-3')?.opCommitteeSeat, null, 'other 스코프는 opCommitteeSeat를 노출하지 않아야 합니다.');
+  assert.equal(byRoleId.get('R-5')?.opCommitteeSeat, null);
+  assert.equal(byRoleId.get('R-2'), undefined);
+
+  const opOrgan = snapshot.officials.organs?.find((o) => o.code === 'OP_COMMITTEE');
+  assert.deepEqual(opOrgan, {
+    code: 'OP_COMMITTEE',
+    name: '운영위원회',
+    votingCount: 1,
+    observerCount: 1,
+    quorumRequired: 1,
+  });
+
+  assert.equal(isActiveUnionOfficialForPortal(byRoleId.get('R-1')!, '2026-05'), true);
+  assert.equal(isActiveUnionOfficialForPortal(byRoleId.get('R-6')!, '2026-05'), true);
+  assert.equal(isActiveUnionOfficialForPortal(byRoleId.get('R-3')!, '2026-05'), false);
+  assert.equal(isActiveUnionOfficialForPortal(byRoleId.get('R-4')!, '2026-05'), false);
+  assert.equal(isActiveUnionOfficialForPortal(byRoleId.get('R-4')!, '2025-12'), true);
+  assert.equal(isActiveUnionOfficialForPortal(byRoleId.get('R-5')!, '2026-05'), false);
+  assert.ok(snapshot.privacyHashes.hashes.length > 0);
 });

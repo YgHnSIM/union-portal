@@ -7,11 +7,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createClient, type Client } from '@libsql/client';
 import type {
-  ArgumentPolarity,
-  EpistemicOrigin,
   KgChunk,
   KgEdge,
-  KgEdgeKind,
   KgNode,
   KgNodeKind,
 } from '../../domain/decision-ontology.js';
@@ -20,51 +17,16 @@ import type {
   KgChunkSearchHit,
   KgSyncRunStats,
 } from '../decision-repositories.js';
+import { buildSafeFtsQuery, rowToKgEdge, rowToKgNode } from '../decision-sql.js';
 import { migrateSqlite } from './migrate.js';
+
+export { buildSafeFtsQuery };
 
 export interface DecisionDbConnection {
   client: Client;
   dbPath: string;
   repos: SqliteDecisionRepositories;
   close(): void;
-}
-
-export function buildSafeFtsQuery(rawQuery: string): string {
-  const tokens = String(rawQuery ?? '')
-    .trim()
-    .split(/\s+/)
-    .map((t) => t.replace(/"/g, '').trim())
-    .filter((t) => t.length > 0);
-  if (tokens.length === 0) return '';
-  return tokens.map((t) => `"${t}"`).join(' AND ');
-}
-
-function rowToNode(row: Record<string, unknown>): KgNode {
-  return {
-    nodeId: String(row.node_id),
-    kind: String(row.kind) as KgNodeKind,
-    label: String(row.label),
-    caseId: row.case_id ? String(row.case_id) : null,
-    summary: String(row.summary ?? ''),
-    props: JSON.parse(String(row.props_json || '{}')) as Record<string, unknown>,
-    origin: String(row.origin) as EpistemicOrigin,
-    updatedAt: String(row.updated_at),
-  };
-}
-
-function rowToEdge(row: Record<string, unknown>): KgEdge {
-  return {
-    edgeId: String(row.edge_id),
-    srcId: String(row.src_id),
-    predicate: String(row.predicate) as KgEdgeKind,
-    dstId: String(row.dst_id),
-    polarity: String(row.polarity ?? 'neutral') as ArgumentPolarity,
-    weight: Number(row.weight ?? 1),
-    origin: String(row.origin) as EpistemicOrigin,
-    chunkId: row.chunk_id ? String(row.chunk_id) : null,
-    evidenceQuote: String(row.evidence_quote ?? ''),
-    props: JSON.parse(String(row.props_json || '{}')) as Record<string, unknown>,
-  };
 }
 
 export class SqliteDecisionRepositories implements DecisionRepositories {
@@ -174,7 +136,7 @@ export class SqliteDecisionRepositories implements DecisionRepositories {
       sql: `SELECT * FROM kg_nodes ${where} ORDER BY kind ASC, node_id ASC`,
       args,
     });
-    return res.rows.map((r) => rowToNode(r as unknown as Record<string, unknown>));
+    return res.rows.map((r) => rowToKgNode(r as unknown as Record<string, unknown>));
   }
 
   async findNode(nodeId: string): Promise<KgNode | null> {
@@ -183,7 +145,7 @@ export class SqliteDecisionRepositories implements DecisionRepositories {
       args: [nodeId],
     });
     const row = res.rows[0];
-    return row ? rowToNode(row as unknown as Record<string, unknown>) : null;
+    return row ? rowToKgNode(row as unknown as Record<string, unknown>) : null;
   }
 
   async listEdges(filter?: {
@@ -210,7 +172,7 @@ export class SqliteDecisionRepositories implements DecisionRepositories {
       sql: `SELECT * FROM kg_edges ${where}`,
       args,
     });
-    return res.rows.map((r) => rowToEdge(r as unknown as Record<string, unknown>));
+    return res.rows.map((r) => rowToKgEdge(r as unknown as Record<string, unknown>));
   }
 
   async searchChunks(query: string, limit = 20): Promise<KgChunkSearchHit[]> {
@@ -287,7 +249,7 @@ export class SqliteDecisionRepositories implements DecisionRepositories {
       sql: `SELECT * FROM kg_nodes ${where} ORDER BY kind ASC, node_id ASC LIMIT ?`,
       args,
     });
-    return res.rows.map((r) => rowToNode(r as unknown as Record<string, unknown>));
+    return res.rows.map((r) => rowToKgNode(r as unknown as Record<string, unknown>));
   }
 
   async listChunks(): Promise<KgChunk[]> {

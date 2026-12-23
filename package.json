@@ -14,6 +14,8 @@
     "db:migrate": "tsx src/cli/index.ts migrate",
     "db:sync-config": "tsx src/cli/index.ts sync-config",
     "sync:committee": "tsx src/cli/index.ts sync-committee",
+    "org:catalog": "tsx src/cli/index.ts org-catalog",
+    "sync:org-catalog": "tsx src/cli/index.ts sync-org-catalog",
     "decision:distill": "tsx src/cli/index.ts decision distill",
     "decision:audit": "tsx src/cli/index.ts decision audit-md",
     "decision:sync": "tsx src/cli/index.ts decision sync",

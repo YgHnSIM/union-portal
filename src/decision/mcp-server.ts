@@ -6,7 +6,19 @@
  */
 import readline from 'node:readline';
 import type { BriefMode, KgNodeKind, NormTier } from '../domain/decision-ontology.js';
-import type { DecisionService } from '../services/decision-service.js';
+import type { DecisionWorkbench } from './workbench.js';
+
+export type DecisionMcpTarget = Pick<
+  DecisionWorkbench,
+  | 'getOverview'
+  | 'searchKnowledge'
+  | 'getSubgraph'
+  | 'getCaseWorkspace'
+  | 'lookupNorms'
+  | 'queryCouncilAndTerms'
+  | 'readVaultDoc'
+  | 'generateBrief'
+>;
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -131,7 +143,7 @@ export const DECISION_MCP_TOOLS: readonly McpToolDef[] = [
 ];
 
 export async function handleDecisionMcpRequest(
-  service: DecisionService,
+  service: DecisionMcpTarget,
   req: JsonRpcRequest,
 ): Promise<Record<string, unknown> | null> {
   if (req.method === 'notifications/initialized' || req.method === 'initialized') {
@@ -269,7 +281,7 @@ export async function handleDecisionMcpRequest(
   }
 }
 
-export async function runDecisionMcpStdio(service: DecisionService): Promise<void> {
+export async function runDecisionMcpStdio(service: DecisionMcpTarget): Promise<void> {
   const rl = readline.createInterface({
     input: process.stdin,
     crlfDelay: Infinity,

@@ -1,6 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
+  classifyGovernanceRoles,
+  formatRoleScopeLabel,
   isActiveOrganMembership,
   summarizeOrganQuorum,
 } from '../domain/organ-governance.js';
@@ -376,39 +378,12 @@ export async function exportDirectoryMarkdown(options: {
   await fs.writeFile(rulesPath, ruleLines.join('\n'), 'utf8');
 
   // 4. directory/officers.md (local-only separated officer registry)
-  const personById = new Map(bundle.people.map((p) => [p.personId, p]));
-  const scopeLabel: Record<string, string> = {
-    executive: '집행부',
-    branch_head: '지부장',
-    auditor: '감사',
-    special_committee: '특별위원회',
-    committee: '특별위원회',
-    staff_rotating: '순번제간사',
-    external_rep: '외부대표',
-    other: '기타',
-  };
-  const unionRoles = bundle.roles.filter((r) => {
-    const p = personById.get(r.personId);
-    return (
-      (p?.kind === 'member' && r.roleScope !== 'external_rep') ||
-      r.roleScope === 'auditor'
-    );
-  });
-  const activeOfficers = unionRoles.filter(
-    (r) =>
-      !r.validTo &&
-      !r.endedOn &&
-      r.roleScope !== 'staff_rotating' &&
-      r.roleScope !== 'other',
-  );
-  const rotatingStaff = unionRoles.filter(
-    (r) => r.roleScope === 'staff_rotating' && !r.validTo && !r.endedOn,
-  );
-  const historicalMemberRoles = unionRoles.filter((r) => Boolean(r.validTo || r.endedOn));
-  const externalRoles = bundle.roles.filter((r) => {
-    const p = personById.get(r.personId);
-    return r.roleScope === 'external_rep' || (p?.kind === 'external' && r.roleScope !== 'auditor');
-  });
+  const {
+    activeOfficers,
+    rotatingStaff,
+    historicalUnionRoles: historicalMemberRoles,
+    externalRoles,
+  } = classifyGovernanceRoles(bundle);
 
   const officersLines = [
     '# 노동조합 임원·직책 관리 대장 (로컬 전용 · Git 제외)',
@@ -423,7 +398,7 @@ export async function exportDirectoryMarkdown(options: {
       const m = memberMap.get(r.personId);
       const uName = m ? unitMap.get(m.unitCode)?.officialName ?? m.unitCode : mdCell(r.org);
       const formal = bundle.idToName[r.personId] ?? '';
-      return `| \`${r.roleId}\` | ${r.sortOrder ?? 100} | ${mdCell(r.termLabel)} | ${scopeLabel[r.roleScope ?? 'other'] ?? '기타'} | **${r.title}** | **${formal}** (\`${r.personId}\`) | ${uName} | ${mdCell(r.validFrom)} | ${mdCell(r.evidenceDocId)} | ${mdCell(r.note)} |`;
+      return `| \`${r.roleId}\` | ${r.sortOrder ?? 100} | ${mdCell(r.termLabel)} | ${formatRoleScopeLabel(r.roleScope, '기타')} | **${r.title}** | **${formal}** (\`${r.personId}\`) | ${uName} | ${mdCell(r.validFrom)} | ${mdCell(r.evidenceDocId)} | ${mdCell(r.note)} |`;
     }),
     '',
     '## 2. 순번제 · 비공개 관리 직책 (소통간사 등 — 공개 웹 노출 금지)',
@@ -443,7 +418,7 @@ export async function exportDirectoryMarkdown(options: {
     '| :--- | :---: | :---: | :--- | :--- | :--- | :---: | :--- | :--- |',
     ...historicalMemberRoles.map((r) => {
       const formal = bundle.idToName[r.personId] ?? '';
-      return `| \`${r.roleId}\` | ${mdCell(r.termLabel)} | ${scopeLabel[r.roleScope ?? 'other'] ?? '기타'} | ${r.title} | ${formal} (\`${r.personId}\`) | ${mdCell(r.org)} | ${mdCell(r.validFrom)}..${mdCell(r.validTo)} | ${mdCell(r.endReason)} | ${mdCell(r.evidenceDocId)} |`;
+      return `| \`${r.roleId}\` | ${mdCell(r.termLabel)} | ${formatRoleScopeLabel(r.roleScope, '기타')} | ${r.title} | ${formal} (\`${r.personId}\`) | ${mdCell(r.org)} | ${mdCell(r.validFrom)}..${mdCell(r.validTo)} | ${mdCell(r.endReason)} | ${mdCell(r.evidenceDocId)} |`;
     }),
     '',
     '## 4. 타노조 · 외부 유관기관 대표 (조합 현황 비포함 · 회의록 검증용 별도 보관)',

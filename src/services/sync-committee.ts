@@ -48,7 +48,7 @@ export class HttpCommitteeRosterTarget implements CommitteeRosterTarget {
   async sync(payload: CommitteeRosterSyncPayload): Promise<CommitteeRosterSyncResult> {
     const rawBody = JSON.stringify(payload);
     const timestampMs = String(Date.now());
-    const signature = signCommitteeSyncPayload(this.secret, timestampMs, rawBody);
+    const signature = await signCommitteeSyncPayload(this.secret, timestampMs, rawBody);
 
     const res = await this.fetchImpl(this.endpointUrl, {
       method: 'POST',
@@ -98,7 +98,7 @@ export async function syncOperatingCommitteeRoster(options: {
     options.repos.people.getDirectoryBundle(),
   ]);
 
-  const payload = buildOperatingCommitteeSyncPayload({
+  const payload = await buildOperatingCommitteeSyncPayload({
     bundle,
     units,
     currentYm: options.currentYm,

@@ -302,3 +302,84 @@ export const syncMetadata = sqliteTable('sync_metadata', {
   valueJson: text('value_json').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
+
+export const counterpartOrgRevisions = sqliteTable(
+  'counterpart_org_revisions',
+  {
+    revisionId: text('revision_id').primaryKey(),
+    orgCode: text('org_code').notNull(),
+    orgName: text('org_name').notNull(),
+    versionLabel: text('version_label').notNull(),
+    effectiveFrom: text('effective_from').notNull(),
+    effectiveTo: text('effective_to'),
+    status: text('status').notNull(),
+    regulationRef: text('regulation_ref').notNull().default(''),
+    changeSummary: text('change_summary').notNull().default(''),
+    snapshotHash: text('snapshot_hash').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    check(
+      'counterpart_org_rev_status_chk',
+      sql`${table.status} IN ('draft', 'active', 'superseded')`,
+    ),
+  ],
+);
+
+export const counterpartOrgUnits = sqliteTable(
+  'counterpart_org_units',
+  {
+    revisionId: text('revision_id')
+      .notNull()
+      .references(() => counterpartOrgRevisions.revisionId, { onDelete: 'cascade' }),
+    unitKey: text('unit_key').notNull(),
+    parentKey: text('parent_key'),
+    nodeKind: text('node_kind').notNull(),
+    recipientRole: text('recipient_role').notNull(),
+    groupLabel: text('group_label').notNull().default(''),
+    orgName: text('org_name').notNull(),
+    headTitle: text('head_title').notNull().default(''),
+    shortLabel: text('short_label').notNull().default(''),
+    shortNote: text('short_note').notNull().default(''),
+    dutiesKeywords: text('duties_keywords').notNull().default(''),
+    address: text('address').notNull().default(''),
+    isUnionCore: integer('is_union_core', { mode: 'boolean' }).notNull().default(false),
+    sortOrder: integer('sort_order').notNull().default(100),
+  },
+  (table) => [
+    primaryKey({ columns: [table.revisionId, table.unitKey] }),
+    check(
+      'counterpart_org_units_kind_chk',
+      sql`${table.nodeKind} IN ('board', 'head', 'auditor', 'direct_office', 'division', 'office', 'branch', 'field_office')`,
+    ),
+    check(
+      'counterpart_org_units_role_chk',
+      sql`${table.recipientRole} IN ('receiver', 'dept', 'none')`,
+    ),
+  ],
+);
+
+export const counterpartOrgTransitions = sqliteTable(
+  'counterpart_org_transitions',
+  {
+    transitionId: text('transition_id').primaryKey(),
+    orgCode: text('org_code').notNull(),
+    fromRevisionId: text('from_revision_id')
+      .notNull()
+      .references(() => counterpartOrgRevisions.revisionId, { onDelete: 'cascade' }),
+    fromUnitKey: text('from_unit_key').notNull(),
+    toRevisionId: text('to_revision_id')
+      .notNull()
+      .references(() => counterpartOrgRevisions.revisionId, { onDelete: 'cascade' }),
+    toUnitKey: text('to_unit_key').notNull(),
+    transitionType: text('transition_type').notNull(),
+    note: text('note').notNull().default(''),
+    createdAt: text('created_at').notNull(),
+  },
+  (table) => [
+    check(
+      'counterpart_org_trans_type_chk',
+      sql`${table.transitionType} IN ('renamed', 'merged', 'split', 'moved', 'abolished', 'created')`,
+    ),
+  ],
+);

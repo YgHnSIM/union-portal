@@ -4,12 +4,10 @@
  * work-md vault + read-only _source/ ContentSource + optional read-only UnionRepositories.
  * Depends strictly on abstract ports (ADR-0001 / ADR-0005 / ADR-0010).
  */
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import {
   extractGraphFromVaultDocs,
   type UnionReadOnlySnapshot,
-} from '../domain/decision-markdown.js';
+} from '../domain/decision-projector.js';
 import type { ContentSource } from '../storage/content-source.js';
 import type {
   DecisionRepositories,
@@ -26,7 +24,7 @@ export type ReadOnlyUnionPorts = Pick<
 };
 
 export async function syncDecisionGraph(options: {
-  projectRoot: string;
+  projectRoot?: string;
   mdVault: WorkMdVault;
   decisionRepos: DecisionRepositories;
   contentSource: ContentSource;
@@ -48,10 +46,7 @@ export async function syncDecisionGraph(options: {
 
   let bylawsMarkdown: string | undefined;
   try {
-    bylawsMarkdown = await fs.readFile(
-      path.join(options.projectRoot, '_source', 'union', 'bylaws.md'),
-      'utf8',
-    );
+    bylawsMarkdown = options.contentSource.loadBylawsSuite().bylawsRaw ?? undefined;
   } catch {
     bylawsMarkdown = undefined;
   }

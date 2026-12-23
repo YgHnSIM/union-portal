@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_STRIP_TOKENS } from '../src/domain/person-normalizer.js';
 import {
-  auditDocumentPrivacy,
   computePrivacyHashes,
   isPublicOfficialOn,
   sanitizeLedgerRecords,
   scanTextWithHashes,
+  verifyContentPrivacy,
 } from '../src/domain/privacy.js';
 import type { DirectoryBundle, LedgerEntry } from '../src/domain/types.js';
 
@@ -216,7 +216,7 @@ test('sanitizeLedgerRecords는 target/note/memo에서 개인 실명을 비식별
   assert.equal(clean[0]!.memo, '관계자 찬조 확인');
 });
 
-test('auditDocumentPrivacy는 공적 문맥의 현임 공식 직무자·외부 공적 대표자는 허용하고, 소통간사·재정문맥 내 임원은 차단한다', () => {
+test('verifyContentPrivacy는 공적 문맥의 현임 공식 직무자·외부 공적 대표자는 허용하고, 소통간사·재정문맥 내 임원은 차단한다', () => {
   const bundle = makePrivacyBundle();
   const doc = `---
 id: "mom:202605"
@@ -226,10 +226,13 @@ id: "mom:202605"
 ## 2. 재정 현황 보고
 - 특별 찬조: 홍길동 전 위원장 200,000원 입금
 `;
-  const findings = auditDocumentPrivacy(
-    { eventOn: '2026-05-10', category: 'mom' },
-    doc,
-    bundle,
+  const findings = verifyContentPrivacy(
+    {
+      format: 'markdown',
+      content: doc,
+      policy: { mode: 'tiered_public_activity', refDate: '2026-05-10' },
+    },
+    { bundle },
   );
   assert.equal(findings.length, 2);
   assert.equal(findings[0]!.type, 'masked_person');
@@ -257,7 +260,7 @@ test('HMAC-SHA256 해시 인덱스가 원문 실명·별칭·전화번호 유출
 });
 
 
-test('auditDocumentPrivacy는 HTML data-privacy-zone="finance" 내부 임원도 차단하고 연혁 문서에 allowHistoricalOfficials를 허용한다', () => {
+test('verifyContentPrivacy는 HTML data-privacy-zone="finance" 내부 임원도 차단하고 연혁 문서에 allowHistoricalOfficials를 허용한다', () => {
   const bundle = makePrivacyBundle();
   const retiredBundle: DirectoryBundle = {
     ...bundle,
@@ -282,20 +285,144 @@ test('auditDocumentPrivacy는 HTML data-privacy-zone="finance" 내부 임원도 
     </section>
   </article>`;
 
-  const defaultFindings = auditDocumentPrivacy(
-    { eventOn: '2026-05-10', category: 'notice', isHtml: true, allowHistoricalOfficials: false },
-    html,
-    retiredBundle,
+  const defaultFindings = verifyContentPrivacy(
+    {
+      format: 'html',
+      content: html,
+      policy: {
+        mode: 'tiered_public_activity',
+        refDate: '2026-05-10',
+        allowHistoricalOfficials: false,
+      },
+    },
+    { bundle: retiredBundle },
   );
   // Outside finance zone fails as masked_person when retired & !allowHistoricalOfficials, inside fails as finance_context_name
   assert.ok(defaultFindings.some((f) => f.type === 'masked_person'));
   assert.ok(defaultFindings.some((f) => f.type === 'finance_context_name'));
 
-  const historyFindings = auditDocumentPrivacy(
-    { eventOn: '2026-05-10', category: 'notice', isHtml: true, allowHistoricalOfficials: true },
-    html,
-    retiredBundle,
+  const historyFindings = verifyContentPrivacy(
+    {
+      format: 'html',
+      content: html,
+      policy: {
+        mode: 'tiered_public_activity',
+        refDate: '2026-05-10',
+        allowHistoricalOfficials: true,
+      },
+    },
+    { bundle: retiredBundle },
   );
   assert.equal(historyFindings.length, 1);
   assert.equal(historyFindings[0]!.type, 'finance_context_name');
+});
+
+test('verifyContentPrivacy는 HTML 제목 기반 재정 구역·DB 연락처·한글 경계·exact 별칭 및 로컬/CI 해시 일관성을 검증한다', () => {
+  const base = makePrivacyBundle();
+  const bundle: DirectoryBundle = {
+    ...base,
+    aliases: [
+      ...base.aliases,
+      {
+        alias: '홍 위원장',
+        personId: 'M-9001',
+        matchMode: 'exact',
+        note: '',
+      },
+    ],
+  };
+  const salt = 'parity-test-salt';
+  const hashIndex = computePrivacyHashes(bundle, salt);
+  const officialsJson = {
+    officials: [
+      {
+        roleId: 'R-9001',
+        personId: 'M-9001',
+        kind: 'member' as const,
+        roleScope: 'executive' as const,
+        termLabel: '제3기',
+        sortOrder: 10,
+        name: '홍길동',
+        org: '본조',
+        title: '위원장',
+        memberUnitCode: 'HQ',
+        memberUnitName: '본조',
+        validFrom: '2025-01',
+        validTo: '2026-08',
+        isPrimary: true,
+      },
+    ],
+  };
+
+  // 1. Heading-based HTML finance section WITHOUT data-privacy-zone attribute
+  const headingFinanceHtml = `<article>
+    <section>
+      <h2>행사 안내</h2>
+      <p>인사말: 홍길동 (홍 위원장)</p>
+    </section>
+    <section>
+      <h2>재정 현황</h2>
+      <p>찬조 내역: 홍길동 100,000원</p>
+    </section>
+  </article>`;
+  const localFindings = verifyContentPrivacy(
+    {
+      format: 'html',
+      content: headingFinanceHtml,
+      policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
+    },
+    { bundle },
+  );
+  assert.equal(localFindings.length, 1);
+  assert.equal(localFindings[0]!.type, 'finance_context_name');
+  assert.equal(localFindings[0]!.section, 'finance');
+
+  // 2. Local bundle vs CI hash+officials parity on zero_pii and tiered_public_activity
+  const sampleHtml = '<article><p>참석자 홍길동, 김철수</p></article>';
+  const localTiered = verifyContentPrivacy(
+    {
+      format: 'html',
+      content: sampleHtml,
+      policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
+    },
+    { bundle },
+  );
+  const ciTiered = verifyContentPrivacy(
+    {
+      format: 'html',
+      content: sampleHtml,
+      policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
+    },
+    { officialsJson, hashIndex, salt },
+  );
+  assert.deepEqual(
+    localTiered.map((f) => f.maskedToken),
+    ciTiered.map((f) => f.maskedToken),
+  );
+
+  // 3. DB-registered non-generic email & phone detected, Hangul word-edge avoids longer word false positive
+  const contactText = '{"target":"홍길동","memo":"박홍길동님은 별개 단어","contact":"hong@example.org 010-0000-0000"}';
+  const textFindings = verifyContentPrivacy(
+    { format: 'text', content: contactText, policy: { mode: 'zero_pii' } },
+    { bundle },
+  );
+  assert.ok(textFindings.some((f) => f.type === 'phone'));
+  assert.ok(textFindings.some((f) => f.type === 'email'));
+  assert.equal(
+    textFindings.filter((f) => f.type === 'masked_person').length,
+    1,
+    'JSON 내 단독 홍길동만 탐지하고 박홍길동님은 한글 경계로 제외해야 합니다.',
+  );
+
+  // 4. exact alias of active official is blocked inside finance zone
+  const aliasFinance = verifyContentPrivacy(
+    {
+      format: 'html',
+      content: '<section><h2>지출 내역</h2><p>홍 위원장 실비</p></section>',
+      policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
+    },
+    { bundle },
+  );
+  assert.equal(aliasFinance.length, 1);
+  assert.equal(aliasFinance[0]!.type, 'finance_context_name');
 });

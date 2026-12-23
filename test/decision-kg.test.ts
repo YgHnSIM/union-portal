@@ -7,6 +7,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { handleDecisionMcpRequest, DECISION_MCP_TOOLS } from '../src/decision/mcp-server.js';
 import { startDecisionWorkbenchServer } from '../src/decision/server.js';
+import { DecisionWorkbench, InMemoryDecisionWorkbenchStore } from '../src/decision/workbench.js';
+import { handleDecisionWorkbenchRequest } from '../src/decision/workbench-router.js';
+import { mergeVaultDocUpdate } from '../src/domain/decision-distill.js';
 import {
   extractCbaAmendments,
   extractDateFromTextOrName,
@@ -18,6 +21,11 @@ import {
   parseDecisionMarkdown,
   serializeDecisionMarkdown,
 } from '../src/domain/decision-markdown.js';
+import { extractGraphFromVaultDocs } from '../src/domain/decision-projector.js';
+import {
+  parseYamlFrontmatter,
+  serializeYamlFrontmatter,
+} from '../src/domain/frontmatter.js';
 import {
   canonicalNormId,
   normalizeKoreanLawName,
@@ -700,7 +708,7 @@ test('클라우드 UI 모드 렌더링 및 HMAC 청크 푸시 프로토콜을 �
       const ts = headers.get('X-Decision-Sync-Timestamp') ?? '';
       const sig = headers.get('X-Decision-Sync-Signature') ?? '';
       const rawBody = String(init?.body ?? '');
-      assert.equal(sig, signDecisionSyncPayload(secret, ts, rawBody));
+      assert.equal(sig, await signDecisionSyncPayload(secret, ts, rawBody));
       return new Response(JSON.stringify({ ok: true }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -927,4 +935,315 @@ test('근로시간면제 처우 제외·AMENDS_NORM 정밀화·본문 일자 복
   assert.equal(isIgnorableRawAsset({ relPath: 'Asset/stamp.png', ext: '.png' }), true);
   assert.equal(isIgnorableRawAsset({ relPath: 'Asset/규약.md', ext: '.md' }), false);
   assert.equal(isIgnorableRawAsset({ relPath: '피켓/gem병가.png', ext: '.png' }), false);
+});
+
+test('DecisionWorkbench와 공통 Fetch 라우터는 InMemory 어댑터에서 워크스페이스·검색 마스킹·브리프·MCP·액션/억제를 수행한다', async () => {
+  const store = new InMemoryDecisionWorkbenchStore({
+    nodes: [
+      {
+        nodeId: 'case:임금교섭',
+        kind: 'case',
+        label: '임금교섭',
+        caseId: 'case:임금교섭',
+        summary: '담당 연락 010-0000-0000',
+        props: { status: 'active' },
+        origin: 'curated',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'doc:test:1',
+        kind: 'document',
+        label: '교섭안내 010-0000-0000',
+        caseId: 'case:임금교섭',
+        summary: 'hong@example.org 회신 요청',
+        props: { issuedOn: '2026-12-20', isPortalDoc: false },
+        origin: 'frontmatter',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+      {
+        nodeId: 'norm:단체협약:제46조',
+        kind: 'norm',
+        label: '단체협약 제46조',
+        caseId: null,
+        summary: '가족수당 조항',
+        props: { tier: 'cba', articleNo: '제46조', articleText: '가족수당 지급' },
+        origin: 'frontmatter',
+        updatedAt: '2026-12-23T00:00:00Z',
+      },
+    ],
+    edges: [
+      {
+        edgeId: 'e:auto:1',
+        srcId: 'doc:test:1',
+        predicate: 'BELONGS_TO_CASE',
+        dstId: 'case:임금교섭',
+        polarity: 'neutral',
+        weight: 1,
+        origin: 'regex_mention',
+        chunkId: null,
+        evidenceQuote: '',
+        props: {},
+      },
+      {
+        edgeId: 'e:norm:1',
+        srcId: 'doc:test:1',
+        predicate: 'CITES_NORM',
+        dstId: 'norm:단체협약:제46조',
+        polarity: 'supporting',
+        weight: 1,
+        origin: 'frontmatter',
+        chunkId: null,
+        evidenceQuote: '',
+        props: {},
+      },
+    ],
+    chunks: [
+      {
+        chunkId: 'chk:1',
+        docNodeId: 'doc:test:1',
+        relPath: 'docs/사안/임금교섭/test.md',
+        pageNo: 1,
+        headingPath: '안내',
+        content: '가족수당 담당 010-0000-0000 확인',
+      },
+    ],
+    opCommitteeQuorum: { votingCount: 9, observerCount: 2, quorumRequired: 5 },
+    directoryBundle: {
+      people: [
+        {
+          personId: 'M-9001',
+          kind: 'member',
+          name: '홍길동',
+          phone: '010-0000-0000',
+          email: 'hong@example.org',
+          status: 'active',
+          note: '',
+        },
+      ],
+      aliases: [],
+      privacy: { forbiddenNames: ['홍길동'], targetMask: {}, exactNoteReplacements: {} },
+    },
+  });
+
+  const wb = new DecisionWorkbench(store);
+
+  // 1. Overview & CaseWorkspace
+  const ovRes = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/overview'),
+  );
+  assert.equal(ovRes?.status, 200);
+  const ov = (await ovRes!.json()) as { cases: Array<{ docCount: number }>; opCommitteeQuorum: { quorumRequired: number } };
+  assert.equal(ov.cases[0]?.docCount, 1);
+  assert.equal(ov.opCommitteeQuorum.quorumRequired, 5);
+
+  // 2. Search redaction via ?redact=1
+  const searchRes = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/search?q=' + encodeURIComponent('가족수당') + '&redact=1'),
+  );
+  assert.equal(searchRes?.status, 200);
+  const searchJson = (await searchRes!.json()) as { chunks: Array<{ snippet: string }> };
+  assert.equal(searchJson.chunks.length, 1);
+  assert.ok(!searchJson.chunks[0]!.snippet.includes('010-0000-0000'));
+  assert.ok(searchJson.chunks[0]!.snippet.includes('[연락처 비식별]'));
+
+  // 3. Norms lookup & Brief (404 on unknown case, 200 on known case)
+  const normsRes = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/norms?articleNo=' + encodeURIComponent('제46조')),
+  );
+  const normsJson = (await normsRes!.json()) as { articles: Array<{ citedBy: unknown[] }> };
+  assert.equal(normsJson.articles.length, 1);
+  assert.equal(normsJson.articles[0]!.citedBy.length, 1);
+
+  const missingBrief = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/brief', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseId: 'case:없는사안', mode: 'negotiation' }),
+    }),
+  );
+  assert.equal(missingBrief?.status, 404);
+
+  const okBrief = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/brief', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseId: 'case:임금교섭', mode: 'op_committee', redactPii: true }),
+    }),
+  );
+  assert.equal(okBrief?.status, 200);
+  const briefJson = (await okBrief!.json()) as { markdown: string };
+  assert.ok(briefJson.markdown.includes('OP_COMMITTEE'));
+
+  // 4. MCP works directly against DecisionWorkbench
+  const mcpRes = await handleDecisionMcpRequest(wb, {
+    jsonrpc: '2.0',
+    id: 7,
+    method: 'tools/call',
+    params: { name: 'kg_overview', arguments: {} },
+  });
+  assert.ok(mcpRes && 'result' in mcpRes);
+
+  // 5. Actions & edge suppression mutate through the store seam
+  const actRes = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/actions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        caseId: '임금교섭',
+        action: { actionId: 'act:mem:1', title: '메모리 후속조치', status: 'open', clockKind: 'general', dueDate: null, note: '' },
+      }),
+    }),
+  );
+  assert.equal(actRes?.status, 200);
+  assert.ok(store.nodes.some((n) => n.nodeId === 'act:mem:1' && n.caseId === 'case:임금교섭'));
+
+  const supRes = await handleDecisionWorkbenchRequest(
+    wb,
+    new Request('http://local/api/suppress-edge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caseId: '임금교섭', edgeId: 'e:auto:1' }),
+    }),
+  );
+  assert.equal(supRes?.status, 200);
+  assert.ok(!store.edges.some((e) => e.edgeId === 'e:auto:1'));
+});
+
+test('공통 frontmatter.ts는 필수/선택 모드·매핑 검증·중복 키 거부·직렬화 왕복을 처리한다', () => {
+  const opt = parseYamlFrontmatter<Record<string, unknown>>('# 제목\n본문', {
+    required: false,
+    sourceLabel: 'note.md',
+  });
+  assert.deepEqual(opt.frontmatter, {});
+  assert.equal(opt.body, '# 제목\n본문');
+
+  assert.throws(
+    () => parseYamlFrontmatter('# 제목', { required: true, sourceLabel: 'req.md' }),
+    /req\.md: YAML frontmatter/,
+  );
+  assert.throws(
+    () =>
+      parseYamlFrontmatter('---\n- item1\n---\n본문', {
+        required: true,
+        requireObject: true,
+        sourceLabel: 'arr.md',
+      }),
+    /must be a mapping/,
+  );
+  assert.throws(
+    () =>
+      parseYamlFrontmatter('---\na: 1\na: 2\n---\n본문', {
+        required: true,
+        sourceLabel: 'dup.md',
+      }),
+    /YAML parse error/,
+  );
+
+  const md = serializeYamlFrontmatter({ id: 'doc:1', title: '테스트' }, '\n# 본문');
+  const roundTrip = parseYamlFrontmatter<{ id: string; title: string }>(md, {
+    required: true,
+    stripLeadingBlankLine: true,
+  });
+  assert.deepEqual(roundTrip.frontmatter, { id: 'doc:1', title: '테스트' });
+  assert.equal(roundTrip.body, '# 본문\n');
+});
+
+test('mergeVaultDocUpdate는 curated 문서 보호 및 repliesTo 비파괴 보존 규칙을 순수하게 수행한다', () => {
+  const baseFm: WorkDocFrontmatter = {
+    id: 'doc:임금교섭:1',
+    title: '테스트 공문',
+    vaultAxis: '사안',
+    sourceFolder: '임금교섭',
+    caseIds: ['case:임금교섭'],
+    topicIds: [],
+    docRole: 'official_received',
+    submittedBy: 'employer',
+    sender: null,
+    receiver: null,
+    issuedOn: '2026-05-01',
+    datePrecision: 'exact_day',
+    caseNumbers: [],
+    repliesTo: ['doc:임금교섭:sent-1'],
+    citesNorms: [],
+    citesPrecedents: [],
+    extractMethod: 'paired_md',
+    reviewStatus: 'curated',
+    summary: '요약',
+    rawArtifacts: [],
+    distilledAt: '2026-05-01T00:00:00Z',
+  };
+  const existingCurated: VaultDocRecord = {
+    relPath: 'docs/사안/임금교섭/1.md',
+    frontmatter: baseFm,
+    body: '기존 본문',
+  };
+  const incomingAuto: VaultDocRecord = {
+    relPath: 'docs/사안/임금교섭/1.md',
+    frontmatter: { ...baseFm, reviewStatus: 'auto', repliesTo: [] },
+    body: '신규 본문',
+  };
+
+  assert.deepEqual(mergeVaultDocUpdate(existingCurated, incomingAuto), {
+    action: 'skip_curated',
+  });
+  const forced = mergeVaultDocUpdate(existingCurated, incomingAuto, { force: true });
+  assert.equal(forced.action, 'write');
+  if (forced.action === 'write') {
+    assert.deepEqual(forced.record.frontmatter.repliesTo, []);
+  }
+
+  const existingAuto: VaultDocRecord = {
+    ...existingCurated,
+    frontmatter: { ...baseFm, reviewStatus: 'auto', repliesTo: ['doc:임금교섭:sent-1'] },
+  };
+  const preserved = mergeVaultDocUpdate(existingAuto, incomingAuto);
+  assert.equal(preserved.action, 'write');
+  if (preserved.action === 'write') {
+    assert.deepEqual(preserved.record.frontmatter.repliesTo, ['doc:임금교섭:sent-1']);
+    assert.deepEqual(incomingAuto.frontmatter.repliesTo, [], '원본 incoming 객체는 변경되지 않아야 합니다.');
+  }
+
+  const incomingWithReplies: VaultDocRecord = {
+    ...incomingAuto,
+    frontmatter: { ...incomingAuto.frontmatter, repliesTo: ['doc:임금교섭:sent-2'] },
+  };
+  const replaced = mergeVaultDocUpdate(existingAuto, incomingWithReplies);
+  assert.equal(replaced.action, 'write');
+  if (replaced.action === 'write') {
+    assert.deepEqual(replaced.record.frontmatter.repliesTo, ['doc:임금교섭:sent-2']);
+  }
+});
+
+test('extractGraphFromVaultDocs는 parseBylawsMarkdown을 재사용해 중복 조항과 부칙을 충돌 없이 노드로 적재한다', () => {
+  const bylawsMd = [
+    '---',
+    'title: "테스트 규약"',
+    'enactedOn: "2020-02-20"',
+    'amendedOn: "2025-12-05"',
+    '---',
+    '# 규약',
+    '## 제8장 회계',
+    '**제37조(결산)** ① 회계연도 말 결산한다.',
+    '## 제9장 쟁의',
+    '**제37조(노동쟁의)** ① 평화적 교섭 결렬 시 쟁의를 선언한다.',
+    '## 부칙',
+    '**제1조(시행일)** 이 규약은 통과한 날부터 시행한다.',
+  ].join('\n');
+
+  const out = extractGraphFromVaultDocs({
+    cases: [],
+    docs: [],
+    bylawsMarkdown: bylawsMd,
+    nowIso: '2026-05-01T00:00:00Z',
+  });
+  const byId = new Map(out.nodes.map((n) => [n.nodeId, n]));
+  assert.equal(byId.get('norm:조합규약:제37조')?.label, '조합규약 제37조【결산】');
+  assert.equal(byId.get('norm:조합규약:제37조-2')?.label, '조합규약 제37조【노동쟁의】');
+  assert.equal(byId.get('norm:조합규약:부칙-제1조')?.label, '조합규약 부칙 제1조【시행일】');
 });

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as parse5 from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
-import { summarizePeriod } from '../../domain/accounting.js';
+import { computePeriodBalanceSnapshot } from '../../domain/accounting.js';
 import {
   CATEGORY_BY_ID,
   CATEGORY_REGISTRY,
@@ -45,7 +45,7 @@ import {
   normalizeTitleLines,
   selectPrintDensity,
   visitNodes,
-} from '../statement-fragment.js';
+} from '../../domain/statement-document.js';
 
 function renderDocumentToc(toc: TocItem[]): string {
   if (toc.length === 0) return '';
@@ -322,13 +322,15 @@ function buildMomFinancePanelHtml(
 ): string {
   const ym = doc.financePeriod;
   if (!ym) return '';
-  const priorBal = entries
-    .filter((r) => r.ym < ym)
-    .reduce((acc, r) => acc + r.inc - r.exp, 0);
-  const currRecs = entries.filter((r) => r.ym === ym);
-  const currSum = summarizePeriod(currRecs);
-  const opBal = priorBal + currSum.op;
-  const endBal = opBal + currSum.net;
+  const snap = computePeriodBalanceSnapshot(
+    entries,
+    (r) => r.ym === ym,
+    (r) => r.ym < ym,
+  );
+  const currRecs = snap.records;
+  const currSum = snap.summary;
+  const opBal = snap.openingBalance;
+  const endBal = snap.closingBalance;
 
   // Cross-check against explicit ending-balance figures mentioned inside body finance section
   let matchNote = `회계 원장 기준월(${ym}) ${currRecs.length}건 자동 대조 완료`;

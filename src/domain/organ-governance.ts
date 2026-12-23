@@ -1,5 +1,122 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import type { DirectoryBundle, OrganMembership, OrganSeatType, Unit } from './types.js';
+import {
+  DEFAULT_SYNC_MAX_SKEW_MS,
+  sha256Hex,
+  signTimestampedSyncPayload,
+  verifyTimestampedSyncSignature,
+} from './sync-auth.js';
+import type {
+  DirectoryBundle,
+  OrganMembership,
+  OrganSeatType,
+  PersonKind,
+  PersonRole,
+  RoleScope,
+  Unit,
+} from './types.js';
+
+export const ROLE_SCOPE_LABELS: Record<string, string> = {
+  executive: '집행부',
+  branch_head: '지부장',
+  auditor: '감사',
+  special_committee: '특별위원회',
+  committee: '특별위원회',
+  staff_rotating: '순번제간사',
+  external_rep: '외부대표',
+  other: '기타',
+};
+
+export function formatRoleScopeLabel(
+  roleScope: string | undefined,
+  fallback = '기타',
+): string {
+  if (!roleScope) return fallback;
+  return ROLE_SCOPE_LABELS[roleScope] ?? fallback;
+}
+
+export function isActiveRole(
+  role: Pick<PersonRole, 'validFrom' | 'validTo' | 'endedOn'>,
+  currentYm?: string,
+): boolean {
+  if (role.endedOn && role.endedOn.trim().length > 0) return false;
+  if (!currentYm) {
+    return !role.validTo;
+  }
+  const refYm = currentYm.trim().slice(0, 7);
+  if (role.validFrom && role.validFrom.slice(0, 7) > refYm) return false;
+  if (role.validTo && role.validTo.slice(0, 7) < refYm) return false;
+  return true;
+}
+
+export function inferRoleScope(
+  role: Pick<PersonRole, 'roleScope'>,
+  personKind: PersonKind | string,
+): RoleScope {
+  return role.roleScope ?? (personKind === 'external' ? 'external_rep' : 'executive');
+}
+
+export function isPortalEligibleRoleScope(roleScope: string | undefined): boolean {
+  return (
+    roleScope !== 'external_rep' &&
+    roleScope !== 'staff_rotating' &&
+    roleScope !== 'other'
+  );
+}
+
+export function isUnionGovernanceRole(
+  role: Pick<PersonRole, 'roleScope'>,
+  personKind: PersonKind | string,
+): boolean {
+  return (
+    (personKind === 'member' && role.roleScope !== 'external_rep') ||
+    role.roleScope === 'auditor'
+  );
+}
+
+export interface ClassifiedGovernanceRoles {
+  unionRoles: PersonRole[];
+  activeOfficers: PersonRole[];
+  rotatingStaff: PersonRole[];
+  historicalUnionRoles: PersonRole[];
+  externalRoles: PersonRole[];
+}
+
+export function classifyGovernanceRoles(
+  bundle: Pick<DirectoryBundle, 'people' | 'roles'>,
+): ClassifiedGovernanceRoles {
+  const personById = new Map(bundle.people.map((p) => [p.personId, p]));
+  const unionRoles: PersonRole[] = [];
+  const activeOfficers: PersonRole[] = [];
+  const rotatingStaff: PersonRole[] = [];
+  const historicalUnionRoles: PersonRole[] = [];
+  const externalRoles: PersonRole[] = [];
+
+  for (const r of bundle.roles) {
+    const kind = personById.get(r.personId)?.kind ?? 'member';
+    if (isUnionGovernanceRole(r, kind)) {
+      unionRoles.push(r);
+      if (isActiveRole(r)) {
+        if (isPortalEligibleRoleScope(r.roleScope)) {
+          activeOfficers.push(r);
+        } else if (r.roleScope === 'staff_rotating') {
+          rotatingStaff.push(r);
+        }
+      } else {
+        historicalUnionRoles.push(r);
+      }
+    }
+    if (r.roleScope === 'external_rep' || (kind === 'external' && r.roleScope !== 'auditor')) {
+      externalRoles.push(r);
+    }
+  }
+
+  return {
+    unionRoles,
+    activeOfficers,
+    rotatingStaff,
+    historicalUnionRoles,
+    externalRoles,
+  };
+}
 
 export type CommitteeSyncSeatType = 'voting' | 'observer';
 
@@ -95,6 +212,11 @@ export function isActiveOrganMembership(
   return true;
 }
 
+export function computeQuorumRequired(quorumTotal: number): number {
+  const safeTotal = Math.max(0, Math.floor(quorumTotal));
+  return Math.max(1, Math.floor(safeTotal / 2) + 1);
+}
+
 export function summarizeOrganQuorum(
   seats: ReadonlyArray<{ seatType: OrganSeatType | CommitteeSyncSeatType }>,
 ): { votingCount: number; observerCount: number; quorumRequired: number } {
@@ -104,11 +226,11 @@ export function summarizeOrganQuorum(
     if (s.seatType === 'observer') observerCount += 1;
     else votingCount += 1;
   }
-  const quorumRequired = votingCount > 0 ? Math.floor(votingCount / 2) + 1 : 0;
+  const quorumRequired = votingCount > 0 ? computeQuorumRequired(votingCount) : 0;
   return { votingCount, observerCount, quorumRequired };
 }
 
-export function computeRosterSnapshotHash(seats: CommitteeSyncSeat[]): string {
+export async function computeRosterSnapshotHash(seats: CommitteeSyncSeat[]): Promise<string> {
   const canonical = JSON.stringify(
     seats.map((s) => ({
       memberId: s.memberId,
@@ -119,17 +241,17 @@ export function computeRosterSnapshotHash(seats: CommitteeSyncSeat[]): string {
       sortOrder: s.sortOrder,
     })),
   );
-  return createHash('sha256').update(canonical, 'utf8').digest('hex');
+  return sha256Hex(canonical);
 }
 
-export function buildOperatingCommitteeSyncPayload(params: {
+export async function buildOperatingCommitteeSyncPayload(params: {
   bundle: DirectoryBundle;
   units: Unit[];
   currentYm?: string;
   syncedAt?: string;
   includePublicNames?: boolean;
   initialPin?: string;
-}): CommitteeRosterSyncPayload {
+}): Promise<CommitteeRosterSyncPayload> {
   const { bundle, units } = params;
   const memberships = (bundle.organMemberships ?? [])
     .filter((m) => m.organCode === 'OP_COMMITTEE' && isActiveOrganMembership(m, params.currentYm))
@@ -173,8 +295,7 @@ export function buildOperatingCommitteeSyncPayload(params: {
         (r) =>
           r.personId === m.personId &&
           r.publicDisclosure === 'public_official' &&
-          !r.validTo &&
-          !r.endedOn,
+          isActiveRole(r),
       );
 
     const displayName =
@@ -193,7 +314,7 @@ export function buildOperatingCommitteeSyncPayload(params: {
   const payload: CommitteeRosterSyncPayload = {
     organCode: 'OP_COMMITTEE',
     syncedAt: params.syncedAt ?? new Date().toISOString(),
-    sourceSnapshotHash: computeRosterSnapshotHash(seats),
+    sourceSnapshotHash: await computeRosterSnapshotHash(seats),
     seats,
   };
   if (params.initialPin !== undefined) {
@@ -202,34 +323,31 @@ export function buildOperatingCommitteeSyncPayload(params: {
   return payload;
 }
 
-export function signCommitteeSyncPayload(
+export async function signCommitteeSyncPayload(
   secret: string,
   timestampMs: string,
   rawBody: string,
-): string {
+): Promise<string> {
   if (!secret) {
     throw new Error('ROSTER_SYNC_SECRET must not be empty');
   }
-  return createHmac('sha256', secret)
-    .update(`${timestampMs}.${rawBody}`, 'utf8')
-    .digest('hex');
+  return signTimestampedSyncPayload(secret, timestampMs, rawBody);
 }
 
-export function verifyCommitteeSyncSignature(
+export async function verifyCommitteeSyncSignature(
   secret: string,
   timestampMs: string,
   rawBody: string,
   signatureHex: string,
   nowMs: number = Date.now(),
-  maxSkewMs: number = 5 * 60 * 1000,
-): boolean {
-  if (!secret || !timestampMs || !signatureHex) return false;
-  if (!/^\d+$/.test(timestampMs)) return false;
-  const ts = Number(timestampMs);
-  if (!Number.isFinite(ts) || Math.abs(nowMs - ts) > maxSkewMs) return false;
-  const expectedHex = signCommitteeSyncPayload(secret, timestampMs, rawBody);
-  const expected = Buffer.from(expectedHex, 'hex');
-  const actual = Buffer.from(signatureHex.trim().toLowerCase(), 'hex');
-  if (expected.length === 0 || expected.length !== actual.length) return false;
-  return timingSafeEqual(expected, actual);
+  maxSkewMs: number = DEFAULT_SYNC_MAX_SKEW_MS,
+): Promise<boolean> {
+  return verifyTimestampedSyncSignature(
+    secret,
+    timestampMs,
+    rawBody,
+    signatureHex,
+    nowMs,
+    maxSkewMs,
+  );
 }

@@ -1,17 +1,16 @@
 /**
- * Loopback-only HTTP server for the local Decision Support Workbench (127.0.0.1:8790).
- * Enforces strict loopback Host guard and no-store/noindex security headers (ADR-0010).
+ * Loopback-only HTTP server adapter for the local Decision Support Workbench (127.0.0.1:8790).
+ * Enforces strict loopback Host guard, serves local-only /api/distill and /api/sync,
+ * and delegates all 10 shared workspace routes to handleDecisionWorkbenchRequest (ADR-0010).
  */
 import http from 'node:http';
 import path from 'node:path';
-import type {
-  BriefMode,
-  DecisionActionItem,
-  KgNodeKind,
-  NormTier,
-} from '../domain/decision-ontology.js';
 import type { DecisionService } from '../services/decision-service.js';
 import { renderDecisionWorkbenchHtml } from './ui.js';
+import {
+  decisionJsonResponse,
+  handleDecisionWorkbenchRequest,
+} from './workbench-router.js';
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
@@ -23,14 +22,21 @@ function isAllowedHostHeader(hostHeader: string | undefined): boolean {
   return LOOPBACK_HOSTS.has(hostOnly.toLowerCase());
 }
 
-async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+async function readRawBody(req: http.IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
-  if (!raw) return {};
-  return JSON.parse(raw) as Record<string, unknown>;
+  return Buffer.concat(chunks);
+}
+
+async function sendWebResponse(res: http.ServerResponse, webRes: Response): Promise<void> {
+  const headers: Record<string, string> = {};
+  webRes.headers.forEach((value, key) => {
+    headers[key] = value;
+  });
+  res.writeHead(webRes.status, headers);
+  res.end(Buffer.from(await webRes.arrayBuffer()));
 }
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
@@ -40,6 +46,7 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
     'X-Robots-Tag': 'noindex, nofollow',
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
   });
   res.end(JSON.stringify(payload));
 }
@@ -57,9 +64,9 @@ export function createDecisionHttpServer(options: {
         return;
       }
 
-      const method = req.method || 'GET';
-      const url = new URL(req.url || '/', 'http://127.0.0.1');
-      const pathname = url.pathname;
+      const method = (req.method || 'GET').toUpperCase();
+      const fullUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      const pathname = fullUrl.pathname;
 
       if (method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
         res.writeHead(200, {
@@ -77,84 +84,9 @@ export function createDecisionHttpServer(options: {
         return;
       }
 
-      if (method === 'GET' && pathname === '/api/overview') {
-        const overview = await service.getOverview();
-        sendJson(res, 200, overview);
-        return;
-      }
-
-      if (method === 'GET' && pathname.startsWith('/api/cases/')) {
-        const caseId = decodeURIComponent(pathname.slice('/api/cases/'.length));
-        const data = await service.getCaseWorkspace(caseId);
-        if (!data) {
-          sendJson(res, 404, { error: `사안을 찾을 수 없습니다: ${caseId}` });
-          return;
-        }
-        sendJson(res, 200, data);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/search') {
-        const query = url.searchParams.get('q') ?? '';
-        const caseId = url.searchParams.get('case') || undefined;
-        const kind = (url.searchParams.get('kind') || undefined) as KgNodeKind | undefined;
-        const limit = Number(url.searchParams.get('limit') || 30);
-        const resSearch = await service.searchKnowledge({ query, caseId, kind, limit });
-        sendJson(res, 200, resSearch);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/graph') {
-        const seedId = url.searchParams.get('seed') || 'case:원청교섭';
-        const hops = Math.max(1, Math.min(Number(url.searchParams.get('hops') || 2), 3));
-        const subgraph = await service.getSubgraph({ seedId, hops });
-        sendJson(res, 200, subgraph);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/norms') {
-        const query = url.searchParams.get('q') || undefined;
-        const tier = (url.searchParams.get('tier') || undefined) as NormTier | undefined;
-        const articleNo = url.searchParams.get('articleNo') || undefined;
-        const data = await service.lookupNorms({ query, tier, articleNo });
-        sendJson(res, 200, data);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/council-terms') {
-        const query = url.searchParams.get('q') || undefined;
-        const resolutionStatus = url.searchParams.get('status') || undefined;
-        const principalOnly = url.searchParams.get('principalOnly') === '1';
-        const caseId = url.searchParams.get('case') || undefined;
-        const termCategory = url.searchParams.get('category') || undefined;
-        const data = await service.queryCouncilAndTerms({
-          query,
-          resolutionStatus,
-          principalOnly,
-          caseId,
-          termCategory,
-        });
-        sendJson(res, 200, data);
-        return;
-      }
-
-      if (method === 'GET' && pathname === '/api/doc') {
-        const id = url.searchParams.get('id') ?? '';
-        if (!id) {
-          sendJson(res, 400, { error: 'id 파라미터가 필요합니다.' });
-          return;
-        }
-        const doc = await service.readVaultDoc(id);
-        if (!doc) {
-          sendJson(res, 404, { error: `문서를 찾을 수 없습니다: ${id}` });
-          return;
-        }
-        sendJson(res, 200, doc);
-        return;
-      }
-
       if (method === 'POST' && pathname === '/api/distill') {
-        const body = await readJsonBody(req);
+        const raw = (await readRawBody(req)).toString('utf8').trim();
+        const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
         const resDistill = await service.distill({ force: body.force === true });
         sendJson(res, 200, resDistill);
         return;
@@ -166,55 +98,41 @@ export function createDecisionHttpServer(options: {
         return;
       }
 
-      if (method === 'POST' && pathname === '/api/actions') {
-        const body = await readJsonBody(req);
-        const caseId = String(body.caseId ?? '');
-        const action = body.action as DecisionActionItem | undefined;
-        if (!caseId || !action?.actionId || !action?.title) {
-          sendJson(res, 400, { error: 'caseId, action.actionId, action.title이 필요합니다.' });
-          return;
-        }
-        const stats = await service.upsertCaseAction(caseId, action);
-        sendJson(res, 200, { ok: true, stats });
+      const rawBody =
+        method === 'GET' || method === 'HEAD' ? undefined : await readRawBody(req);
+      const webHeaders = new Headers();
+      for (const [k, v] of Object.entries(req.headers)) {
+        if (typeof v === 'string') webHeaders.set(k, v);
+        else if (Array.isArray(v)) webHeaders.set(k, v.join(', '));
+      }
+      const webReq = new Request(fullUrl.toString(), {
+        method,
+        headers: webHeaders,
+        body: rawBody && rawBody.length > 0 ? new Uint8Array(rawBody) : undefined,
+      });
+
+      const handled = await handleDecisionWorkbenchRequest(service.workbench, webReq, {
+        onBriefGenerated: async (brief, params) => {
+          if (!params.save) return undefined;
+          const slug = params.caseId.replace(/^case:/, '').replace(/[^\w가-힣-]/g, '_');
+          const outPath = path.join(
+            projectRoot,
+            'reports',
+            'decision',
+            `${slug}_${params.mode}_${params.todayIso}.md`,
+          );
+          return service.saveBriefToDisk(brief, outPath);
+        },
+      });
+      if (handled) {
+        await sendWebResponse(res, handled);
         return;
       }
 
-      if (method === 'POST' && pathname === '/api/suppress-edge') {
-        const body = await readJsonBody(req);
-        const caseId = String(body.caseId ?? '');
-        const edgeId = String(body.edgeId ?? '');
-        if (!caseId || !edgeId) {
-          sendJson(res, 400, { error: 'caseId와 edgeId가 필요합니다.' });
-          return;
-        }
-        const stats = await service.suppressEdge(caseId, edgeId);
-        sendJson(res, 200, { ok: true, stats });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/api/brief') {
-        const body = await readJsonBody(req);
-        const caseId = String(body.caseId ?? '');
-        const rawMode = String(body.mode ?? 'negotiation');
-        const mode: BriefMode = (rawMode === 'committee' ? 'op_committee' : rawMode) as BriefMode;
-        const redactPii = body.redactPii !== false;
-        const save = body.save === true;
-        const slug = caseId.replace(/^case:/, '').replace(/[^\w가-힣-]/g, '_');
-        const outPath = save
-          ? path.join(projectRoot, 'reports', 'decision', `${slug}_${mode}_${new Date().toISOString().slice(0, 10)}.md`)
-          : undefined;
-        const brief = await service.generateBrief({
-          caseId,
-          agendaId: body.agendaId ? String(body.agendaId) : undefined,
-          mode,
-          redactPii,
-          outPath,
-        });
-        sendJson(res, 200, brief);
-        return;
-      }
-
-      sendJson(res, 404, { error: `경로를 찾을 수 없습니다: ${method} ${pathname}` });
+      await sendWebResponse(
+        res,
+        decisionJsonResponse({ error: `경로를 찾을 수 없습니다: ${method} ${pathname}` }, 404),
+      );
     } catch (err) {
       sendJson(res, 500, {
         error: err instanceof Error ? err.message : String(err),

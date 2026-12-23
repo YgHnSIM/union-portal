@@ -392,8 +392,9 @@ export function buildStudyGuidePages(
   graph: ContentGraph,
   assets: AssetManifest,
   baseUrl: string,
+  preloadedGuides?: StudyGuideSourceItem[],
 ): BuildStudyGuidesResult {
-  const guides = loadStudyGuides(path.resolve(projectRoot), graph);
+  const guides = preloadedGuides ?? loadStudyGuides(path.resolve(projectRoot), graph);
   const publicSitemapRoutes: string[] = [];
 
   for (const item of guides) {

@@ -1,5 +1,20 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import type {
+  BylawsArticleDeliberation,
+  BylawsArticleMeetingLog,
+  BylawsDeliberationStatus,
+  BylawsRevisionAddenda,
+  BylawsRevisionArticle,
+  BylawsRevisionAttachment,
+  BylawsRevisionChangeType,
+  BylawsRevisionChapter,
+  BylawsRevisionDocument,
+  BylawsRevisionMeta,
+  BylawsRevisionPreamble,
+  BylawsRevisionSection,
+  BylawsTargetWave,
+  BylawsTftPriority,
+} from '../domain/bylaws.js';
+import { FileSystemContentSource } from '../storage/content-source.js';
 import {
   type AssetManifest,
   assetHref,
@@ -11,123 +26,22 @@ import {
   renderUnionSubnav,
 } from './shell.js';
 
-export type BylawsRevisionChangeType =
-  | 'substantive'
-  | 'renumbered'
-  | 'wording'
-  | 'unchanged';
-
-export type BylawsDeliberationStatus =
-  | 'pending'
-  | 'scheduled'
-  | 'discussing'
-  | 'confirmed_revision'
-  | 'confirmed_current';
-
-export type BylawsTargetWave = 'unassigned' | 'wave-1' | 'wave-2';
-
-export type BylawsTftPriority = 'P1' | 'P2' | 'P3' | null;
-
-export interface BylawsArticleMeetingLog {
-  meetingId: string;
-  date: string;
-  meetingTitle: string;
-  speakerRole: string;
-  summary: string;
-  decision: string;
-  updatedLines?: string[];
-  archiveDocId?: string | null;
-}
-
-export interface BylawsArticleDeliberation {
-  status: BylawsDeliberationStatus;
-  targetWave: BylawsTargetWave;
-  tftPriority: BylawsTftPriority;
-  workingLines: string[] | null;
-  meetingLogs: BylawsArticleMeetingLog[];
-  updatedOn: string | null;
-}
-
-export interface BylawsRevisionMeta {
-  title: string;
-  subtitle: string;
-  enactedOn: string;
-  lastAmendedOn: string;
-  draftDate: string;
-  lawRefNote: string;
-  auditedNote: string;
-  changeLabels: Record<BylawsRevisionChangeType, string>;
-  deliberationStatusLabels?: Record<BylawsDeliberationStatus, string>;
-  targetWaveLabels?: Record<BylawsTargetWave, string>;
-}
-
-export interface BylawsRevisionPreamble {
-  id: string;
-  label: string;
-  changeType: BylawsRevisionChangeType;
-  reason: string;
-  currentText: string;
-  revisedText: string;
-  currentArtId: string | null;
-  lawCmpId: string | null;
-  deliberation?: BylawsArticleDeliberation;
-}
-
-export interface BylawsRevisionArticle {
-  id: string;
-  currentRef: string;
-  revisedRef: string;
-  changeType: BylawsRevisionChangeType;
-  reason: string;
-  currentLines: string[];
-  revisedLines: string[];
-  currentArtId: string | null;
-  lawCmpId: string | null;
-  deliberation?: BylawsArticleDeliberation;
-}
-
-export interface BylawsRevisionSection {
-  id: string;
-  heading: string;
-  currentHeading?: string;
-  articles: BylawsRevisionArticle[];
-}
-
-export interface BylawsRevisionChapter {
-  id: string;
-  number: number;
-  heading: string;
-  currentHeading?: string;
-  articles?: BylawsRevisionArticle[];
-  sections?: BylawsRevisionSection[];
-}
-
-export interface BylawsRevisionAttachment {
-  id: string;
-  currentRef: string;
-  revisedRef: string;
-  changeType: BylawsRevisionChangeType;
-  reason: string;
-  currentText: string;
-  revisedText: string;
-  currentArtId: string | null;
-  lawCmpId: string | null;
-  deliberation?: BylawsArticleDeliberation;
-}
-
-export interface BylawsRevisionAddenda {
-  id: string;
-  heading: string;
-  articles: BylawsRevisionArticle[];
-  attachments: BylawsRevisionAttachment[];
-}
-
-export interface BylawsRevisionDocument {
-  meta: BylawsRevisionMeta;
-  preamble: BylawsRevisionPreamble;
-  chapters: BylawsRevisionChapter[];
-  addenda: BylawsRevisionAddenda;
-}
+export type {
+  BylawsArticleDeliberation,
+  BylawsArticleMeetingLog,
+  BylawsDeliberationStatus,
+  BylawsRevisionAddenda,
+  BylawsRevisionArticle,
+  BylawsRevisionAttachment,
+  BylawsRevisionChangeType,
+  BylawsRevisionChapter,
+  BylawsRevisionDocument,
+  BylawsRevisionMeta,
+  BylawsRevisionPreamble,
+  BylawsRevisionSection,
+  BylawsTargetWave,
+  BylawsTftPriority,
+};
 
 const CHANGE_ORDER: BylawsRevisionChangeType[] = [
   'substantive',
@@ -168,10 +82,7 @@ const DEFAULT_WAVE_LABELS: Record<BylawsTargetWave, string> = {
 export function loadBylawsRevisionDocument(
   projectRoot: string,
 ): BylawsRevisionDocument | null {
-  const filePath = path.join(projectRoot, '_source', 'union', 'bylaws-revision.json');
-  if (!fs.existsSync(filePath)) return null;
-  const raw = fs.readFileSync(filePath, 'utf8');
-  return JSON.parse(raw) as BylawsRevisionDocument;
+  return new FileSystemContentSource(projectRoot).loadBylawsSuite().bylawsRevision;
 }
 
 export function renderUnlistedBylawsSuiteNav(

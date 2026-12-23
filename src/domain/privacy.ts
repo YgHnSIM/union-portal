@@ -1,4 +1,6 @@
 import { createHmac } from 'node:crypto';
+import * as parse5 from 'parse5';
+import type { DefaultTreeAdapterTypes } from 'parse5';
 import {
   collectPersonEmails,
   collectPersonNames,
@@ -6,6 +8,11 @@ import {
   escapeRegExp,
   normalizePersonMentions,
 } from './person-normalizer.js';
+import {
+  isActiveUnionOfficialForPortal,
+  type PublicOfficialsJson,
+} from './public-projection.js';
+import { getAttr, isElement } from './statement-document.js';
 import type {
   DirectoryBundle,
   LedgerEntry,
@@ -210,22 +217,19 @@ export function computePrivacyHashes(
   };
 }
 
-export function scanTextWithHashes(
+function scanTextWithHashSet(
   text: string,
   hashIndex: PrivacyHashIndex,
+  hashSet: ReadonlySet<string>,
   salt: string,
-  allowedPlaintextTokens?: Set<string>,
+  allowedNormalized: ReadonlySet<string>,
 ): Array<{ hash: string; maskedToken: string }> {
-  const hashSet = new Set(hashIndex.hashes);
-  const allowed = new Set(
-    [...(allowedPlaintextTokens ?? [])].map((t) => t.normalize('NFC').trim()),
-  );
   const hits: Array<{ hash: string; maskedToken: string }> = [];
   const seen = new Set<string>();
 
   const checkCandidate = (cand: string): void => {
     const norm = cand.normalize('NFC').trim();
-    if (!norm || allowed.has(norm)) return;
+    if (!norm || allowedNormalized.has(norm)) return;
     const digest = hmacToken(norm, salt);
     if (hashSet.has(digest) && !seen.has(digest)) {
       seen.add(digest);
@@ -268,59 +272,236 @@ export function scanTextWithHashes(
   return hits;
 }
 
+export function scanTextWithHashes(
+  text: string,
+  hashIndex: PrivacyHashIndex,
+  salt: string,
+  allowedPlaintextTokens?: Set<string>,
+): Array<{ hash: string; maskedToken: string }> {
+  const hashSet = new Set(hashIndex.hashes);
+  const allowedNormalized = new Set(
+    [...(allowedPlaintextTokens ?? [])].map((t) => t.normalize('NFC').trim()),
+  );
+  return scanTextWithHashSet(text, hashIndex, hashSet, salt, allowedNormalized);
+}
+
 export function isFinanceHeading(headingText: string): boolean {
   return /(?:재정\s*(?:현황|운영|결산|과\s*운영)|조합원\s*및\s*재정|찬조금|통장\s*잔액|수입·지출|지출\s*내역)/.test(
     headingText,
   );
 }
 
-function stripNonVisibleHtmlBlocksPreservingLines(html: string): string {
-  return html.replace(
-    /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>/gi,
-    (block) => block.replace(/[^\r\n]/g, ' '),
-  );
+export type PrivacyZonePolicy =
+  | { mode: 'zero_pii' }
+  | { mode: 'active_portal_officials'; currentYm: string }
+  | {
+      mode: 'tiered_public_activity';
+      refDate?: string | null;
+      currentYm?: string;
+      allowHistoricalOfficials?: boolean;
+    }
+  | { mode: 'allowlist'; allowedNames: ReadonlySet<string> };
+
+export interface PrivacyVerifierMaterial {
+  bundle?: DirectoryBundle;
+  officialsJson?: PublicOfficialsJson;
+  hashIndex?: PrivacyHashIndex;
+  salt?: string;
 }
 
-function stripHtmlTagsForAudit(line: string): string {
-  return line.replace(/<[^>]+>/g, ' ');
+export interface VerifyContentPrivacyInput {
+  format: 'html' | 'markdown' | 'text';
+  content: string;
+  policy: PrivacyZonePolicy;
 }
 
-export function auditDocumentPrivacy(
-  options: {
-    eventOn?: string | null;
-    category?: string;
-    isHtml?: boolean;
-    allowHistoricalOfficials?: boolean;
-  },
+interface PrivacyTextSegment {
+  text: string;
+  line: number;
+  inFinanceZone: boolean;
+}
+
+export function resolveAllowedOfficialNames(
+  policy: PrivacyZonePolicy,
+  verifier: PrivacyVerifierMaterial,
+): Set<string> {
+  if (policy.mode === 'zero_pii') {
+    return new Set<string>();
+  }
+  if (policy.mode === 'allowlist') {
+    return new Set<string>(policy.allowedNames);
+  }
+  if (policy.mode === 'active_portal_officials') {
+    const allowed = new Set<string>();
+    if (verifier.officialsJson) {
+      for (const o of verifier.officialsJson.officials) {
+        if (isActiveUnionOfficialForPortal(o, policy.currentYm)) {
+          allowed.add(o.name);
+        }
+      }
+      return allowed;
+    }
+    if (verifier.bundle) {
+      const personById = new Map(verifier.bundle.people.map((p) => [p.personId, p]));
+      const refDate = `${policy.currentYm}-01`;
+      for (const r of verifier.bundle.roles) {
+        if (r.publicDisclosure !== 'public_official') continue;
+        const p = personById.get(r.personId);
+        if (!p?.name) continue;
+        const scope = r.roleScope ?? (p.kind === 'external' ? 'external_rep' : 'executive');
+        if (scope === 'external_rep' || scope === 'staff_rotating' || scope === 'other') continue;
+        if (p.kind !== 'member' && scope !== 'auditor') continue;
+        if (isPublicOfficialOn(verifier.bundle.roles, r.personId, refDate)) {
+          allowed.add(p.name);
+        }
+      }
+    }
+    return allowed;
+  }
+
+  // tiered_public_activity
+  const allowed = new Set<string>();
+  const refDate =
+    policy.refDate ?? (policy.currentYm ? `${policy.currentYm}-01` : null);
+  const allowHistorical = Boolean(policy.allowHistoricalOfficials);
+
+  if (verifier.bundle) {
+    const allowedPersonIds = new Set<string>();
+    const nameById = new Map(verifier.bundle.people.map((p) => [p.personId, p.name]));
+    for (const r of verifier.bundle.roles) {
+      if (r.publicDisclosure !== 'public_official') continue;
+      if (allowHistorical || isPublicOfficialOn(verifier.bundle.roles, r.personId, refDate)) {
+        allowedPersonIds.add(r.personId);
+        const name = nameById.get(r.personId);
+        if (name) allowed.add(name);
+      }
+    }
+    for (const alias of verifier.bundle.aliases) {
+      if (alias.matchMode === 'exact' && allowedPersonIds.has(alias.personId)) {
+        const clean = alias.alias.trim();
+        if (clean) allowed.add(clean);
+      }
+    }
+    return allowed;
+  }
+
+  if (verifier.officialsJson) {
+    const targetYm = refDate ? refDate.slice(0, 7) : (policy.currentYm ?? '');
+    for (const o of verifier.officialsJson.officials) {
+      if (!o.name) continue;
+      if (allowHistorical) {
+        allowed.add(o.name);
+        continue;
+      }
+      const fromOk = !targetYm || !o.validFrom || o.validFrom.slice(0, 7) <= targetYm;
+      const toOk = !targetYm || !o.validTo || o.validTo.slice(0, 7) >= targetYm;
+      if (fromOk && toOk) allowed.add(o.name);
+    }
+  }
+  return allowed;
+}
+
+function extractNodeText(node: DefaultTreeAdapterTypes.Node): string {
+  if ('value' in node && node.nodeName === '#text') {
+    return String(node.value ?? '');
+  }
+  if ('childNodes' in node && Array.isArray(node.childNodes)) {
+    return node.childNodes.map((child) => extractNodeText(child)).join('');
+  }
+  return '';
+}
+
+function extractPrivacySegments(
+  format: VerifyContentPrivacyInput['format'],
   content: string,
-  bundle: DirectoryBundle,
-): PrivacyFinding[] {
-  const findings: PrivacyFinding[] = [];
-  const docDate = options.eventOn ?? null;
+): PrivacyTextSegment[] {
+  const segments: PrivacyTextSegment[] = [];
 
-  const peopleByName = new Map<string, string[]>();
-  for (const p of bundle.people) {
-    const arr = peopleByName.get(p.name) ?? [];
-    arr.push(p.personId);
-    peopleByName.set(p.name, arr);
+  if (format === 'html') {
+    const ast = parse5.parse(content, { sourceCodeLocationInfo: true });
+    const walk = (
+      node: DefaultTreeAdapterTypes.Node,
+      inHead: boolean,
+      inFinanceZone: boolean,
+      skipText: boolean,
+    ): void => {
+      if ('value' in node && node.nodeName === '#text') {
+        if (!skipText) {
+          const baseLine = node.sourceCodeLocation?.startLine ?? 1;
+          const lines = String(node.value ?? '').split(/\r?\n/);
+          for (let i = 0; i < lines.length; i += 1) {
+            const text = lines[i] ?? '';
+            if (text.trim()) {
+              segments.push({ text, line: baseLine + i, inFinanceZone });
+            }
+          }
+        }
+        return;
+      }
+
+      if (!isElement(node)) {
+        if ('childNodes' in node && Array.isArray(node.childNodes)) {
+          for (const child of node.childNodes) {
+            walk(child, inHead, inFinanceZone, skipText);
+          }
+        }
+        return;
+      }
+
+      const tag = node.tagName.toLowerCase();
+      const nextInHead = inHead || tag === 'head';
+      const nextSkipText = skipText || tag === 'script' || tag === 'style';
+
+      if (inHead && tag === 'meta') {
+        const mName = (getAttr(node, 'name') ?? '').toLowerCase();
+        const mContent = getAttr(node, 'content') ?? '';
+        if (mName === 'description' && mContent.trim()) {
+          segments.push({
+            text: mContent,
+            line: node.sourceCodeLocation?.startLine ?? 0,
+            inFinanceZone: false,
+          });
+        }
+      }
+
+      const explicitZone = (getAttr(node, 'data-privacy-zone') ?? '').toLowerCase();
+      let nextFinance = inFinanceZone || explicitZone === 'finance';
+
+      if (!nextFinance && (tag === 'section' || tag === 'div')) {
+        const firstHeading = node.childNodes.find(
+          (child) => isElement(child) && /^h[2-6]$/.test(child.tagName.toLowerCase()),
+        );
+        if (firstHeading && isElement(firstHeading)) {
+          if (isFinanceHeading(extractNodeText(firstHeading))) {
+            nextFinance = true;
+          }
+        }
+      }
+
+      for (const child of node.childNodes) {
+        walk(child, nextInHead, nextFinance, nextSkipText);
+      }
+    };
+
+    walk(ast, false, false, false);
+    return segments;
   }
-  const exactAliases = bundle.aliases.filter((a) => a.matchMode === 'exact');
-  const aliasByToken = new Map<string, string>();
-  for (const a of exactAliases) {
-    aliasByToken.set(a.alias, a.personId);
+
+  const lines = content.split(/\r?\n/);
+  if (format === 'text') {
+    for (let idx = 0; idx < lines.length; idx += 1) {
+      const text = lines[idx] ?? '';
+      if (text.trim()) {
+        segments.push({ text, line: idx + 1, inFinanceZone: false });
+      }
+    }
+    return segments;
   }
 
-  const candidateNames = collectPersonNames(bundle);
-  const preparedContent = options.isHtml
-    ? stripNonVisibleHtmlBlocksPreservingLines(content)
-    : content;
-  const lines = preparedContent.split(/\r?\n/);
-
+  // format === 'markdown'
   let inYamlFrontmatter = false;
   let inFinanceSection = false;
   let financeHeadingLevel = 0;
-  let financeHtmlTag: string | null = null;
-  let financeHtmlDepth = 0;
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const rawLine = lines[idx] ?? '';
@@ -337,113 +518,181 @@ export function auditDocumentPrivacy(
       continue;
     }
 
-    if (!options.isHtml) {
-      const mdHeading = rawLine.match(/^(#{1,6})\s+(.+)$/);
-      if (mdHeading) {
-        const level = mdHeading[1]!.length;
-        const title = mdHeading[2]!.replace(/[*_`]/g, '');
-        if (level >= 2 && isFinanceHeading(title)) {
-          inFinanceSection = true;
-          financeHeadingLevel = level;
-        } else if (inFinanceSection && level <= financeHeadingLevel) {
-          inFinanceSection = false;
-          financeHeadingLevel = 0;
-        }
+    const mdHeading = rawLine.match(/^(#{1,6})\s+(.+)$/);
+    if (mdHeading) {
+      const level = mdHeading[1]!.length;
+      const title = mdHeading[2]!.replace(/[*_`]/g, '');
+      if (level >= 2 && isFinanceHeading(title)) {
+        inFinanceSection = true;
+        financeHeadingLevel = level;
+      } else if (inFinanceSection && level <= financeHeadingLevel) {
+        inFinanceSection = false;
+        financeHeadingLevel = 0;
       }
     }
 
-    let lineInFinanceZone = inFinanceSection;
-    if (options.isHtml) {
-      if (!financeHtmlTag) {
-        const openMatch = rawLine.match(
-          /<([a-z][a-z0-9-]*)\b[^>]*\bdata-privacy-zone=["']finance["'][^>]*>/i,
-        );
-        if (openMatch) {
-          financeHtmlTag = openMatch[1]!.toLowerCase();
-          financeHtmlDepth = 0;
-          lineInFinanceZone = true;
-        }
-      } else {
-        lineInFinanceZone = true;
-      }
-      if (financeHtmlTag) {
-        const openTagRe = new RegExp(`<${financeHtmlTag}\\b[^>]*>`, 'gi');
-        const closeTagRe = new RegExp(`</${financeHtmlTag}\\s*>`, 'gi');
-        const opens = (rawLine.match(openTagRe) ?? []).length;
-        const closes = (rawLine.match(closeTagRe) ?? []).length;
-        financeHtmlDepth += opens - closes;
-        if (financeHtmlDepth <= 0) {
-          financeHtmlTag = null;
-          financeHtmlDepth = 0;
-        }
-      }
+    if (rawLine.trim()) {
+      segments.push({ text: rawLine, line: lineNo, inFinanceZone: inFinanceSection });
     }
+  }
 
-    const line = options.isHtml ? stripHtmlTagsForAudit(rawLine) : rawLine;
+  return segments;
+}
+
+export function formatPrivacyFinding(label: string, finding: PrivacyFinding): string {
+  if (finding.section === 'finance' || finding.type === 'finance_context_name') {
+    return `${label} [finance-zone]: 재정 구역 인물 성명 노출 [${finding.maskedToken}]`;
+  }
+  switch (finding.type) {
+    case 'phone':
+      return `${label}: 휴대전화 번호 노출 [${finding.maskedToken}]`;
+    case 'email':
+      return `${label}: 개인 이메일 노출 [${finding.maskedToken}]`;
+    case 'family_event':
+      return `${label}: 경조사 성명 노출 [${finding.maskedToken}]`;
+    case 'hash_match':
+      return `${label}: 해시 비공개 인물 노출 [${finding.maskedToken}]`;
+    case 'masked_person':
+    default:
+      return `${label}: 비공개 인물 성명 노출 [${finding.maskedToken}]`;
+  }
+}
+
+export function verifyContentPrivacy(
+  input: VerifyContentPrivacyInput,
+  verifier: PrivacyVerifierMaterial,
+): PrivacyFinding[] {
+  const findings: PrivacyFinding[] = [];
+  const segments = extractPrivacySegments(input.format, input.content);
+  if (segments.length === 0) return findings;
+
+  const nonFinanceAllowed = resolveAllowedOfficialNames(input.policy, verifier);
+  const nonFinanceAllowedNorm = new Set(
+    [...nonFinanceAllowed].map((t) => t.normalize('NFC').trim()),
+  );
+  const emptySet = new Set<string>();
+
+  const bundle = verifier.bundle;
+  const bundleExactAliases = bundle
+    ? bundle.aliases
+        .filter((a) => a.matchMode === 'exact')
+        .map((a) => a.alias.trim())
+        .filter(Boolean)
+    : [];
+  const bundleNames = bundle
+    ? [...new Set([...collectPersonNames(bundle), ...bundleExactAliases])].sort(
+        (a, b) => b.length - a.length,
+      )
+    : [];
+  const bundlePhones = bundle ? collectPersonPhones(bundle) : [];
+  const bundleEmails = bundle ? collectPersonEmails(bundle) : [];
+  const hashIndex = verifier.hashIndex;
+  const salt = verifier.salt?.trim() || '';
+  const hashSet = hashIndex && salt ? new Set(hashIndex.hashes) : null;
+
+  for (const seg of segments) {
+    const line = seg.text;
+    const lineNo = seg.line;
+    const lowerLine = line.toLowerCase();
+    const allowed = seg.inFinanceZone ? emptySet : nonFinanceAllowed;
+    const allowedNorm = seg.inFinanceZone ? emptySet : nonFinanceAllowedNorm;
+    const seenOnLine = new Set<string>();
+
+    const pushFinding = (finding: PrivacyFinding): void => {
+      const key = `${finding.section ?? ''}|${finding.maskedToken}`;
+      if (finding.type === 'hash_match' || finding.type === 'finance_context_name') {
+        if (seenOnLine.has(key)) return;
+      }
+      const dedupKey = `${finding.section ?? ''}|${finding.type}|${finding.maskedToken}`;
+      if (seenOnLine.has(dedupKey)) return;
+      seenOnLine.add(dedupKey);
+      seenOnLine.add(key);
+      findings.push(finding);
+    };
 
     for (const m of line.matchAll(PHONE_RE)) {
-      findings.push({ line: lineNo, type: 'phone', maskedToken: maskToken(m[0]) });
+      pushFinding({ line: lineNo, type: 'phone', maskedToken: maskToken(m[0]) });
     }
     for (const m of line.matchAll(PERSONAL_EMAIL_RE)) {
-      findings.push({ line: lineNo, type: 'email', maskedToken: maskToken(m[0]) });
+      pushFinding({ line: lineNo, type: 'email', maskedToken: maskToken(m[0]) });
     }
     for (const m of line.matchAll(GENERIC_FAMILY_EVENT_RE)) {
-      findings.push({
+      pushFinding({
         line: lineNo,
         type: 'family_event',
         maskedToken: maskToken(m[0]),
       });
     }
 
-    // Track matched character ranges so shorter substrings (e.g., 2-char alias inside 3-char name) don't double-fire
-    const matchedRanges: Array<[number, number]> = [];
-    const overlaps = (start: number, end: number): boolean =>
-      matchedRanges.some(([s, e]) => start < e && end > s);
-
-    for (const token of candidateNames) {
-      if (!line.includes(token)) continue;
-      let searchFrom = 0;
-      while (true) {
-        const pos = line.indexOf(token, searchFrom);
-        if (pos === -1) break;
-        const end = pos + token.length;
-        searchFrom = pos + 1;
-
-        const prevChar = pos > 0 ? line[pos - 1]! : '';
-        const nextChar = end < line.length ? line[end]! : '';
-        if (/[가-힣]/.test(prevChar) || /[가-힣]/.test(nextChar)) {
-          continue;
+    if (bundle) {
+      for (const ph of bundlePhones) {
+        if (line.includes(ph)) {
+          pushFinding({ line: lineNo, type: 'phone', maskedToken: maskToken(ph) });
         }
-        if (overlaps(pos, end)) continue;
-        matchedRanges.push([pos, end]);
+      }
+      for (const em of bundleEmails) {
+        if (lowerLine.includes(em.toLowerCase())) {
+          pushFinding({ line: lineNo, type: 'email', maskedToken: maskToken(em) });
+        }
+      }
 
-        const pids = peopleByName.get(token) ?? [];
-        const aliasPid = aliasByToken.get(token);
-        const resolvedIds =
-          pids.length > 0 ? pids : aliasPid ? [aliasPid] : [];
+      // Track matched character ranges so shorter substrings (e.g., 2-char alias inside 3-char name) don't double-fire
+      const matchedRanges: Array<[number, number]> = [];
+      const overlaps = (start: number, end: number): boolean =>
+        matchedRanges.some(([s, e]) => start < e && end > s);
 
-        const isOfficial =
-          resolvedIds.length > 0 &&
-          resolvedIds.some((pid) =>
-            options.allowHistoricalOfficials
-              ? bundle.roles.some(
-                  (r) => r.personId === pid && r.publicDisclosure === 'public_official',
-                )
-              : isPublicOfficialOn(bundle.roles, pid, docDate),
-          );
+      for (const token of bundleNames) {
+        if (!line.includes(token)) continue;
+        let searchFrom = 0;
+        while (true) {
+          const pos = line.indexOf(token, searchFrom);
+          if (pos === -1) break;
+          const end = pos + token.length;
+          searchFrom = pos + 1;
 
-        if (lineInFinanceZone) {
-          findings.push({
+          const prevChar = pos > 0 ? line[pos - 1]! : '';
+          const nextChar = end < line.length ? line[end]! : '';
+          if (/[가-힣]/.test(prevChar) || /[가-힣]/.test(nextChar)) {
+            continue;
+          }
+          if (overlaps(pos, end)) continue;
+          matchedRanges.push([pos, end]);
+
+          if (allowed.has(token)) continue;
+
+          if (seg.inFinanceZone) {
+            pushFinding({
+              line: lineNo,
+              type: 'finance_context_name',
+              maskedToken: maskToken(token),
+              section: 'finance',
+            });
+          } else {
+            pushFinding({
+              line: lineNo,
+              type: 'masked_person',
+              maskedToken: maskToken(token),
+            });
+          }
+        }
+      }
+    }
+
+    if (hashIndex && hashSet && salt) {
+      const hashHits = scanTextWithHashSet(line, hashIndex, hashSet, salt, allowedNorm);
+      for (const hit of hashHits) {
+        if (seg.inFinanceZone) {
+          pushFinding({
             line: lineNo,
             type: 'finance_context_name',
-            maskedToken: maskToken(token),
+            maskedToken: hit.maskedToken,
             section: 'finance',
           });
-        } else if (!isOfficial) {
-          findings.push({
+        } else {
+          pushFinding({
             line: lineNo,
-            type: 'masked_person',
-            maskedToken: maskToken(token),
+            type: 'hash_match',
+            maskedToken: hit.maskedToken,
           });
         }
       }

@@ -982,6 +982,46 @@ test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sit
         (e) => e.includes('archive/precedents/sample-precedent.html') && e.includes('김*수'),
       ),
     );
+
+    // Inject active official name (홍길동) into standalone precedent -> MUST also fail (zero_pii locked)
+    await fs.writeFile(
+      builtPath,
+      builtHtml.replace('</main>', '<p>홍길동 참고</p></main>'),
+      'utf8',
+    );
+    const valFailOfficial = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(valFailOfficial.ok, false);
+    assert.ok(
+      valFailOfficial.errors.some(
+        (e) => e.includes('archive/precedents/sample-precedent.html') && e.includes('홍*동'),
+      ),
+    );
+
+    // Removing robots noindex,follow from built standalone precedent -> MUST fail routeManifest contract
+    await fs.writeFile(
+      builtPath,
+      builtHtml.replace('<meta name="robots" content="noindex,follow" />', ''),
+      'utf8',
+    );
+    const valFailRobots = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(valFailRobots.ok, false);
+    assert.ok(
+      valFailRobots.errors.some(
+        (e) =>
+          e.includes('archive/precedents/sample-precedent.html') &&
+          e.includes('noindex,follow'),
+      ),
+    );
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
