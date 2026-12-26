@@ -6,7 +6,7 @@ import {
 } from './schema-validator.js';
 import type { DocCategory, DocumentRecordV3 } from './types.js';
 
-export const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 3;
 
 export interface CategoryMeta {
   key: DocCategory;
@@ -134,10 +134,6 @@ function normalizeKey(value: string): string {
   return String(value).normalize('NFC').toLocaleLowerCase('en-US');
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
 function assertDate(value: unknown, label: string, errors: string[]): boolean {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
     errors.push(`${label}: must be a valid YYYY-MM-DD date`);
@@ -167,7 +163,7 @@ export function parseYamlFrontMatter(
   return { metadata: frontmatter, body };
 }
 
-export function sourceRelativePathForDocument(
+function sourceRelativePathForDocument(
   document: DocumentRecordV3,
 ): string | undefined {
   if (document.category === 'mom') return undefined;
@@ -181,7 +177,7 @@ export function sourceRelativePathForDocument(
   return `_source/${document.category}/${rel}`;
 }
 
-export function markdownSourceRelativePathForDocument(
+function markdownSourceRelativePathForDocument(
   document: DocumentRecordV3,
 ): string | undefined {
   if (document.category !== 'notice' && document.category !== 'knowledge') {
@@ -195,7 +191,7 @@ export function markdownSourceRelativePathForDocument(
   return `_source/${document.category}/${rel.slice(0, -'.html'.length)}.md`;
 }
 
-export function validateRoute(
+function validateRoute(
   route: unknown,
   category: DocCategory,
   label: string,

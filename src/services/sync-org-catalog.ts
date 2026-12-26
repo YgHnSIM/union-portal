@@ -9,8 +9,11 @@ import {
   type CounterpartOrgSyncPayload,
   type CounterpartOrgUnit,
 } from '../domain/counterpart-org.js';
-import { signCommitteeSyncPayload } from '../domain/organ-governance.js';
 import type { UnionRepositories } from '../storage/repositories.js';
+import {
+  normalizeSyncHttpOptions,
+  postSignedCommitteeJson,
+} from './committee-sync-http.js';
 
 export interface CounterpartOrgSyncResult {
   target: string;
@@ -38,42 +41,25 @@ export class HttpCounterpartOrgSyncTarget implements CounterpartOrgSyncTarget {
     secret: string;
     fetchImpl?: typeof fetch;
   }) {
-    const cleanBase = options.baseUrl.trim().replace(/\/+$/, '');
-    if (!cleanBase) {
-      throw new Error('COMMITTEE_SYNC_URL(--url) 값이 필요합니다.');
-    }
-    if (!options.secret.trim()) {
-      throw new Error('ROSTER_SYNC_SECRET 환경변수가 필요합니다.');
-    }
-    this.endpointUrl = `${cleanBase}/api/admin/sync-org-catalog`;
-    this.name = `remote:${cleanBase}`;
-    this.secret = options.secret.trim();
+    const normalized = normalizeSyncHttpOptions({
+      baseUrl: options.baseUrl,
+      secret: options.secret,
+      endpointPath: '/api/admin/sync-org-catalog',
+    });
+    this.endpointUrl = normalized.endpointUrl;
+    this.name = normalized.name;
+    this.secret = normalized.secret;
     this.fetchImpl = options.fetchImpl ?? fetch;
   }
 
   async sync(payload: CounterpartOrgSyncPayload): Promise<CounterpartOrgSyncResult> {
-    const rawBody = JSON.stringify(payload);
-    const timestampMs = String(Date.now());
-    const signature = await signCommitteeSyncPayload(this.secret, timestampMs, rawBody);
-
-    const res = await this.fetchImpl(this.endpointUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Committee-Sync-Timestamp': timestampMs,
-        'X-Committee-Sync-Signature': signature,
-      },
-      body: rawBody,
+    const data = await postSignedCommitteeJson<CounterpartOrgSyncResult>({
+      endpointUrl: this.endpointUrl,
+      secret: this.secret,
+      payload,
+      label: '원격 사측 조직도 동기화',
+      fetchImpl: this.fetchImpl,
     });
-
-    const data = (await res.json().catch(() => ({}))) as Partial<CounterpartOrgSyncResult> & {
-      error?: string;
-    };
-    if (!res.ok) {
-      throw new Error(
-        `원격 사측 조직도 동기화 실패 (HTTP ${res.status}): ${data.error ?? '알 수 없는 오류'}`,
-      );
-    }
 
     return {
       target: this.name,

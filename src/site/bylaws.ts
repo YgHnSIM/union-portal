@@ -17,33 +17,16 @@ import {
   computePrefixForRoute,
   escapeAttr,
   escapeHtml,
+  formatIsoDate,
   renderDocumentToolsWidget,
   renderPageShell,
   renderUnionSubnav,
 } from './shell.js';
 
-export {
-  BYLAW_TOPIC_GROUPS,
-  type BylawArticle,
-  type BylawAttachment,
-  type BylawChapter,
-  type BylawItem,
-  type BylawParagraph,
-  type BylawSection,
-  type BylawsDocument,
-  type BylawsMeta,
-  type BylawSubItem,
-  parseBylawsMarkdown,
-};
-
 function fmtDateKorean(iso: string): string {
   const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
   if (!m) return iso;
   return `${m[1]}년 ${Number(m[2])}월 ${Number(m[3])}일`;
-}
-
-function fmtDateDot(iso: string): string {
-  return iso.replace(/-/g, '.');
 }
 
 function artLink(id: string, label: string): string {
@@ -337,7 +320,7 @@ export function buildBylawsGuideHtml(
       <p class="lead">총 12장 ${bodyArticlesCount}개 조항으로 구성된 조합 규약의 기관 체계, 정족수, 권리·의무, 교섭·쟁의·징계 절차를 도식과 핵심 기준표로 개괄합니다.</p>
     </div>
     <div class="masthead-meta">
-      <span class="data-stamp">${escapeHtml(fmtDateDot(doc.meta.enactedOn))} 제정 · ${escapeHtml(fmtDateDot(doc.meta.amendedOn))} 개정</span>
+      <span class="data-stamp">${escapeHtml(formatIsoDate(doc.meta.enactedOn))} 제정 · ${escapeHtml(formatIsoDate(doc.meta.amendedOn))} 개정</span>
       <a class="btn small" href="bylaws.html">규약 전문 읽기 →</a>
     </div>
   </header>
@@ -871,7 +854,6 @@ export function buildBylawsFullHtml(
     baseUrl,
     assets,
     styles: ['bylaws', 'document-tools'],
-    fonts: ['serif'],
     subnavHtml: renderUnionSubnav('', 'bylaws'),
     bodyHtml,
     extraScriptsHtml: [

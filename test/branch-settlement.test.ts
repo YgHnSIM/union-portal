@@ -15,23 +15,31 @@ import {
 } from '../src/domain/public-projection.js';
 import type { Account, Unit } from '../src/domain/types.js';
 import { groupBranchSettlementsForSite } from '../src/site/pages/branch-settlements.js';
-import { loadBranchSettlements } from '../src/storage/content-source.js';
+import { FileSystemContentSource } from '../src/storage/content-source.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const repoContentSource = new FileSystemContentSource(REPO_ROOT, { memoize: true });
 
+let cachedMasterConfig: { units: Unit[]; accounts: Account[] } | undefined;
 function loadMasterConfig(): { units: Unit[]; accounts: Account[] } {
-  const unitsCfg = JSON.parse(
-    fs.readFileSync(path.join(REPO_ROOT, 'config', 'units.json'), 'utf8'),
-  ) as { units: Unit[] };
-  const coaCfg = JSON.parse(
-    fs.readFileSync(path.join(REPO_ROOT, 'config', 'coa.json'), 'utf8'),
-  ) as { accounts: Account[] };
-  return { units: unitsCfg.units, accounts: coaCfg.accounts };
+  if (!cachedMasterConfig) {
+    const portalCfg = repoContentSource.loadPortalConfig();
+    cachedMasterConfig = { units: portalCfg.units, accounts: portalCfg.coa.accounts };
+  }
+  return cachedMasterConfig;
+}
+
+let cachedSettlements: BranchSettlement[] | undefined;
+function getSettlements(units: Unit[], accounts: Account[]): BranchSettlement[] {
+  if (!cachedSettlements) {
+    cachedSettlements = repoContentSource.loadBranchSettlements(units, accounts);
+  }
+  return cachedSettlements;
 }
 
 test('부평지부 2022~2024년 결산서 JSON이 스키마·1원 검산·이월 연속성·COA 매핑을 통과한다', () => {
   const { units, accounts } = loadMasterConfig();
-  const settlements = loadBranchSettlements(REPO_ROOT, units, accounts);
+  const settlements = getSettlements(units, accounts);
   assert.equal(settlements.length, 3);
 
   const byYear = new Map(settlements.map((s) => [s.year, summarizeBranchSettlement(s)]));
@@ -60,7 +68,7 @@ test('부평지부 2022~2024년 결산서 JSON이 스키마·1원 검산·이월
 
 test('부평지부 2022~2024년 결산서와 본조 공개 원장의 교부금 교차대조 결과가 정확하다', () => {
   const { units, accounts } = loadMasterConfig();
-  const settlements = loadBranchSettlements(REPO_ROOT, units, accounts);
+  const settlements = getSettlements(units, accounts);
   const bpUnit = units.find((u) => u.code === 'BP')!;
 
   const pubLedger = JSON.parse(
@@ -182,7 +190,7 @@ test('세입·세출 오차, 이월 단절, 미등록 COA 매핑을 정확히 �
 
 test('internal_only 결산서는 공개 그룹에서 제외되고 unlisted는 비목록 처리된다', () => {
   const { units, accounts } = loadMasterConfig();
-  const settlements = loadBranchSettlements(REPO_ROOT, units, accounts);
+  const settlements = repoContentSource.loadBranchSettlements(units, accounts);
 
   const internalOnly = settlements.map((s) => ({
     ...s,

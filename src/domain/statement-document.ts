@@ -19,9 +19,7 @@ import {
   type AstNode,
 } from './html-ast.js';
 
-export { classNames, getAttr, hasClass, isElement, textContent, visitNodes };
-
-export const PRINT_DENSITIES = ['short', 'standard', 'long'] as const;
+const PRINT_DENSITIES = ['short', 'standard', 'long'] as const;
 export type PrintDensity = (typeof PRINT_DENSITIES)[number];
 
 export interface StatementMetrics {
@@ -188,7 +186,7 @@ function collectFragmentMetrics(document: AstDocumentFragment): StatementMetrics
   return metrics;
 }
 
-export function analyzeStatementFragment(
+function analyzeStatementFragment(
   fragment: string,
   sourcePath = 'statement body fragment',
 ): StatementAnalysisResult {

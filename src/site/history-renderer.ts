@@ -1,8 +1,7 @@
-import MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
 import { CATEGORY_BY_ID, type ContentGraph } from '../domain/content-graph.js';
 import type { DocumentRecordV3 } from '../domain/types.js';
-import { sanitizeLinkUrl } from './mom-renderer.js';
+import { createSafeMarkdownIt, inlineTokenText } from './markdown.js';
 import {
   escapeAttr,
   escapeHtml,
@@ -29,85 +28,7 @@ interface Chapter {
   isConclusion: boolean;
 }
 
-function createHistoryMarkdownRenderer(): MarkdownIt {
-  const md = new MarkdownIt({
-    html: false,
-    linkify: false,
-    typographer: false,
-  });
-
-  const defaultLinkOpen =
-    md.renderer.rules.link_open ??
-    ((tokens, index, options, _env, self) => self.renderToken(tokens, index, options));
-
-  md.renderer.rules.link_open = (tokens, index, options, env, self) => {
-    const token = tokens[index]!;
-    const hrefIdx = token.attrIndex('href');
-    if (hrefIdx >= 0 && token.attrs?.[hrefIdx]) {
-      token.attrs[hrefIdx]![1] = sanitizeLinkUrl(token.attrs[hrefIdx]![1]);
-    }
-    token.attrJoin('class', 'content-link');
-    token.attrSet('target', '_blank');
-    token.attrSet('rel', 'noopener noreferrer');
-    return defaultLinkOpen(tokens, index, options, env, self);
-  };
-
-  // Handle CommonMark flanking-delimiter misses on Korean particles after quoted/bracketed bold spans (e.g. **'표현'**의)
-  md.core.ruler.after('inline', 'korean_strong_fix', (state) => {
-    for (const blockToken of state.tokens) {
-      if (blockToken.type !== 'inline' || !blockToken.children) continue;
-      const nextChildren: Token[] = [];
-      let changed = false;
-
-      for (const child of blockToken.children) {
-        if (child.type !== 'text' || !child.content.includes('**')) {
-          nextChildren.push(child);
-          continue;
-        }
-        const pattern = /\*\*([^*\n]+?)\*\*/g;
-        let lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = pattern.exec(child.content)) !== null) {
-          changed = true;
-          if (match.index > lastIndex) {
-            const pre = new state.Token('text', '', 0);
-            pre.content = child.content.slice(lastIndex, match.index);
-            nextChildren.push(pre);
-          }
-          const open = new state.Token('strong_open', 'strong', 1);
-          open.markup = '**';
-          const inner = new state.Token('text', '', 0);
-          inner.content = match[1]!;
-          const close = new state.Token('strong_close', 'strong', -1);
-          close.markup = '**';
-          nextChildren.push(open, inner, close);
-          lastIndex = match.index + match[0].length;
-        }
-        if (lastIndex < child.content.length) {
-          const tail = new state.Token('text', '', 0);
-          tail.content = child.content.slice(lastIndex);
-          nextChildren.push(tail);
-        }
-      }
-
-      if (changed) {
-        blockToken.children = nextChildren;
-      }
-    }
-  });
-
-  return md;
-}
-
-const historyMd = createHistoryMarkdownRenderer();
-
-function inlineText(token: Token | undefined): string {
-  if (!token) return '';
-  if (token.type === 'text' || token.type === 'code_inline') return token.content;
-  if (token.type === 'softbreak' || token.type === 'hardbreak') return ' ';
-  if (token.children) return token.children.map((c) => inlineText(c)).join('');
-  return '';
-}
+const historyMd = createSafeMarkdownIt();
 
 function renderTokens(tokens: Token[], env: Record<string, unknown>): string {
   if (tokens.length === 0) return '';
@@ -125,13 +46,13 @@ function splitChapters(tokens: Token[]): {
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i]!;
     if (tok.type === 'heading_open' && tok.tag === 'h1') {
-      const text = inlineText(tokens[i + 1]).replace(/\s+/g, ' ').trim();
+      const text = inlineTokenText(tokens[i + 1]).replace(/\s+/g, ' ').trim();
       if (!heroTitle && text) heroTitle = text;
       i += 2;
       continue;
     }
     if (tok.type === 'heading_open' && tok.tag === 'h2') {
-      const text = inlineText(tokens[i + 1]).replace(/\s+/g, ' ').trim();
+      const text = inlineTokenText(tokens[i + 1]).replace(/\s+/g, ' ').trim();
       current = { headingText: text, rawTokens: [] };
       rawChapters.push(current);
       i += 2;
@@ -163,7 +84,7 @@ function splitChapters(tokens: Token[]): {
     for (let i = 0; i < ch.rawTokens.length; i += 1) {
       const tok = ch.rawTokens[i]!;
       if (tok.type === 'heading_open' && tok.tag === 'h3') {
-        const subText = inlineText(ch.rawTokens[i + 1]).replace(/\s+/g, ' ').trim();
+        const subText = inlineTokenText(ch.rawTokens[i + 1]).replace(/\s+/g, ' ').trim();
         curSub = { headingText: subText, tokens: [] };
         subSections.push(curSub);
         i += 2;
@@ -409,7 +330,7 @@ function splitSubSectionPhases(tokens: Token[]): {
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i]!;
     if (tok.type === 'heading_open' && tok.tag === 'h4') {
-      const headingText = inlineText(tokens[i + 1]).replace(/\s+/g, ' ').trim();
+      const headingText = inlineTokenText(tokens[i + 1]).replace(/\s+/g, ' ').trim();
       curPhase = { headingText, tokens: [] };
       phases.push(curPhase);
       i += 2;
@@ -431,7 +352,7 @@ function renderSubSectionChapter(
   );
   const subTotalChars = chapter.subSections.reduce(
     (acc, sub) =>
-      acc + sub.tokens.map((t) => inlineText(t)).join(' ').length,
+      acc + sub.tokens.map((t) => inlineTokenText(t)).join(' ').length,
     0,
   );
 

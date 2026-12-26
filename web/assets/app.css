@@ -144,8 +144,6 @@
     --color-logo: var(--sig-logo-light);
     --color-logo-soft: var(--sig-logo-soft-light);
     --color-logo-soft-ink: var(--sig-logo-soft-ink-light);
-    --logo-image-filter: var(--logo-image-filter-light);
-    --logo-image-blend: var(--logo-image-blend-light);
     --color-accent: var(--sig-cobalt-light);
     --color-accent-ink: var(--sig-cobalt-ink-light);
     --color-accent-soft: var(--sig-cobalt-soft-light);
@@ -188,10 +186,10 @@
     --minimap-lens-bg: rgba(15, 56, 153, 0.13);
     --minimap-fill: rgba(15, 56, 153, 0.14);
 
-    /* Typography (Pretendard UI/Headings + IBM Plex Sans KR Statement Body + MaruBuri Preamble) */
+    /* Typography (Pretendard Variable single webfont + system serif fallback) */
     --font-sans: "Pretendard Variable", "Pretendard", "SUIT", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, -apple-system, sans-serif;
-    --font-statement: "IBM Plex Sans KR", var(--font-sans);
-    --font-serif: "MaruBuri", "AppleMyungjo", "Batang", Georgia, serif;
+    --font-statement: var(--font-sans);
+    --font-serif: "AppleMyungjo", "Batang", "바탕", Georgia, serif;
     --font-mono: ui-monospace, "Cascadia Mono", "Consolas", "Liberation Mono", monospace;
 
     --text-display: clamp(1.65rem, 1.15rem + 2vw, 2.55rem);
@@ -212,7 +210,7 @@
   }
 
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]):not(:has(> head > meta[name="color-scheme"][content="light"])) {
+    :root:not([data-theme="light"]) {
       --color-canvas: var(--stone-canvas-dark);
       --color-sheet: var(--stone-sheet-dark);
       --color-well: var(--stone-well-dark);
@@ -234,8 +232,6 @@
       --color-logo: var(--sig-logo-dark);
       --color-logo-soft: var(--sig-logo-soft-dark);
       --color-logo-soft-ink: var(--sig-logo-soft-ink-dark);
-      --logo-image-filter: var(--logo-image-filter-dark);
-      --logo-image-blend: var(--logo-image-blend-dark);
       --color-accent: var(--sig-cobalt-dark);
       --color-accent-ink: var(--sig-cobalt-ink-dark);
       --color-accent-soft: var(--sig-cobalt-soft-dark);
@@ -273,70 +269,10 @@
     }
   }
 
-  :root:has(> head > meta[name="color-scheme"][content="light"]),
   :root[data-theme="light"] {
     color-scheme: light;
-
-    --color-canvas: var(--stone-canvas-light);
-    --color-sheet: var(--stone-sheet-light);
-    --color-well: var(--stone-well-light);
-    --color-hover: var(--stone-hover-light);
-    --color-ink: var(--ink-strong-light);
-    --color-ink-2: var(--ink-body-light);
-    --color-muted: var(--ink-muted-light);
-    --color-rule: var(--rule-hair-light);
-    --color-rule-ui: var(--rule-ui-light);
-    --color-rule-strong: var(--rule-bar-light);
-    --color-header-bg: var(--header-bg-light);
-    --color-thead-bg: var(--thead-bg-light);
-    --color-thead-ink: var(--thead-ink-light);
-    --color-thead-rule: rgba(11, 5, 26, 0.12);
-
-    --brand-emblem-blue: var(--brand-emblem-blue-light);
-    --brand-emblem-ink: var(--brand-emblem-ink-light);
-    --brand-emblem-box: var(--brand-emblem-box-light);
-    --color-logo: var(--sig-logo-light);
-    --color-logo-soft: var(--sig-logo-soft-light);
-    --color-logo-soft-ink: var(--sig-logo-soft-ink-light);
-    --logo-image-filter: var(--logo-image-filter-light);
-    --logo-image-blend: var(--logo-image-blend-light);
-    --color-accent: var(--sig-cobalt-light);
-    --color-accent-ink: var(--sig-cobalt-ink-light);
-    --color-accent-soft: var(--sig-cobalt-soft-light);
-    --color-accent-soft-ink: var(--sig-cobalt-soft-ink-light);
-
-    --color-income: var(--sig-income-light);
-    --color-income-soft: var(--sig-income-soft-light);
-    --color-expense: var(--sig-expense-light);
-    --color-expense-soft: var(--sig-expense-soft-light);
-    --color-grant: var(--sig-grant-light);
-    --color-grant-soft: var(--sig-grant-soft-light);
-
-    --color-adj-bg: var(--sig-adj-bg-light);
-    --color-subtot-bg: var(--sig-subtot-bg-light);
-    --color-tot-bg: var(--sig-tot-bg-light);
-
-    --color-scrollbar-track: var(--scroll-track-light);
-    --color-scrollbar-thumb: var(--scroll-thumb-light);
-
-    --chart-cobalt: #516db2;
-    --chart-blue: #0f3899;
-    --chart-income: #1d6b39;
-    --chart-expense: #b42318;
-    --chart-grant: #c07a1a;
-    --chart-slate: #706a60;
-    --chart-teal: #236b69;
-    --chart-plum: #63559e;
-    --chart-grid: rgba(120, 113, 102, 0.22);
-    --chart-tick: #5c5663;
-    --chart-tooltip-bg: #0b051a;
-    --chart-tooltip-ink: #fdfcf9;
-    --minimap-shade: rgba(11, 5, 26, 0.1);
-    --minimap-lens-bg: rgba(15, 56, 153, 0.13);
-    --minimap-fill: rgba(15, 56, 153, 0.14);
   }
 
-  :root:has(> head > meta[name="color-scheme"][content="dark"]),
   :root[data-theme="dark"] {
     color-scheme: dark;
 
@@ -361,8 +297,6 @@
     --color-logo: var(--sig-logo-dark);
     --color-logo-soft: var(--sig-logo-soft-dark);
     --color-logo-soft-ink: var(--sig-logo-soft-ink-dark);
-    --logo-image-filter: var(--logo-image-filter-dark);
-    --logo-image-blend: var(--logo-image-blend-dark);
     --color-accent: var(--sig-cobalt-dark);
     --color-accent-ink: var(--sig-cobalt-ink-dark);
     --color-accent-soft: var(--sig-cobalt-soft-dark);
@@ -397,66 +331,6 @@
     --minimap-shade: rgba(0, 0, 0, 0.35);
     --minimap-lens-bg: rgba(132, 169, 255, 0.16);
     --minimap-fill: rgba(132, 169, 255, 0.15);
-  }
-
-  @supports (color: light-dark(white, black)) {
-    :root {
-      --color-canvas: light-dark(var(--stone-canvas-light), var(--stone-canvas-dark));
-      --color-sheet: light-dark(var(--stone-sheet-light), var(--stone-sheet-dark));
-      --color-well: light-dark(var(--stone-well-light), var(--stone-well-dark));
-      --color-hover: light-dark(var(--stone-hover-light), var(--stone-hover-dark));
-      --color-ink: light-dark(var(--ink-strong-light), var(--ink-strong-dark));
-      --color-ink-2: light-dark(var(--ink-body-light), var(--ink-body-dark));
-      --color-muted: light-dark(var(--ink-muted-light), var(--ink-muted-dark));
-      --color-rule: light-dark(var(--rule-hair-light), var(--rule-hair-dark));
-      --color-rule-ui: light-dark(var(--rule-ui-light), var(--rule-ui-dark));
-      --color-rule-strong: light-dark(var(--rule-bar-light), var(--rule-bar-dark));
-      --color-header-bg: light-dark(var(--header-bg-light), var(--header-bg-dark));
-      --color-thead-bg: light-dark(var(--thead-bg-light), var(--thead-bg-dark));
-      --color-thead-ink: light-dark(var(--thead-ink-light), var(--thead-ink-dark));
-      --color-thead-rule: light-dark(rgba(11, 5, 26, 0.12), rgba(132, 169, 255, 0.16));
-
-      --brand-emblem-blue: light-dark(var(--brand-emblem-blue-light), var(--brand-emblem-blue-dark));
-      --brand-emblem-ink: light-dark(var(--brand-emblem-ink-light), var(--brand-emblem-ink-dark));
-      --brand-emblem-box: light-dark(var(--brand-emblem-box-light), var(--brand-emblem-box-dark));
-      --color-logo: light-dark(var(--sig-logo-light), var(--sig-logo-dark));
-      --color-logo-soft: light-dark(var(--sig-logo-soft-light), var(--sig-logo-soft-dark));
-      --color-logo-soft-ink: light-dark(var(--sig-logo-soft-ink-light), var(--sig-logo-soft-ink-dark));
-      --color-accent: light-dark(var(--sig-cobalt-light), var(--sig-cobalt-dark));
-      --color-accent-ink: light-dark(var(--sig-cobalt-ink-light), var(--sig-cobalt-ink-dark));
-      --color-accent-soft: light-dark(var(--sig-cobalt-soft-light), var(--sig-cobalt-soft-dark));
-      --color-accent-soft-ink: light-dark(var(--sig-cobalt-soft-ink-light), var(--sig-cobalt-soft-ink-dark));
-
-      --color-income: light-dark(var(--sig-income-light), var(--sig-income-dark));
-      --color-income-soft: light-dark(var(--sig-income-soft-light), var(--sig-income-soft-dark));
-      --color-expense: light-dark(var(--sig-expense-light), var(--sig-expense-dark));
-      --color-expense-soft: light-dark(var(--sig-expense-soft-light), var(--sig-expense-soft-dark));
-      --color-grant: light-dark(var(--sig-grant-light), var(--sig-grant-dark));
-      --color-grant-soft: light-dark(var(--sig-grant-soft-light), var(--sig-grant-soft-dark));
-
-      --color-adj-bg: light-dark(var(--sig-adj-bg-light), var(--sig-adj-bg-dark));
-      --color-subtot-bg: light-dark(var(--sig-subtot-bg-light), var(--sig-subtot-bg-dark));
-      --color-tot-bg: light-dark(var(--sig-tot-bg-light), var(--sig-tot-bg-dark));
-
-      --color-scrollbar-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
-      --color-scrollbar-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
-
-      --chart-cobalt: light-dark(#516db2, #8ca5e8);
-      --chart-blue: light-dark(#0f3899, #84a9ff);
-      --chart-income: light-dark(#1d6b39, #6ed390);
-      --chart-expense: light-dark(#b42318, #f78981);
-      --chart-grant: light-dark(#c07a1a, #f4b65e);
-      --chart-slate: light-dark(#706a60, #9e9a93);
-      --chart-teal: light-dark(#236b69, #5ec2bd);
-      --chart-plum: light-dark(#63559e, #a89de3);
-      --chart-grid: light-dark(rgba(120, 113, 102, 0.22), rgba(158, 154, 147, 0.18));
-      --chart-tick: light-dark(#5c5663, #9e9a93);
-      --chart-tooltip-bg: light-dark(#0b051a, #1c2235);
-      --chart-tooltip-ink: light-dark(#fdfcf9, #f5f3ee);
-      --minimap-shade: light-dark(rgba(11, 5, 26, 0.1), rgba(0, 0, 0, 0.35));
-      --minimap-lens-bg: light-dark(rgba(15, 56, 153, 0.13), rgba(132, 169, 255, 0.16));
-      --minimap-fill: light-dark(rgba(15, 56, 153, 0.14), rgba(132, 169, 255, 0.15));
-    }
   }
 
   html[data-font-scale="0.8"] { --font-scale: 0.8; }
@@ -637,22 +511,9 @@
     forced-color-adjust: none;
   }
 
-  .brand-logo {
-    display: block;
-    height: auto;
-    filter: var(--logo-image-filter, none);
-    mix-blend-mode: var(--logo-image-blend, normal);
-  }
-
   .site-logo:hover .brand-lockup-svg .brand-wordmark-main,
   .brand:hover .brand-lockup-svg .brand-wordmark-main {
     fill: var(--color-accent);
-  }
-
-  .site-mark {
-    inline-size: 1.55rem;
-    block-size: 1.55rem;
-    flex-shrink: 0;
   }
 
   .header-controls {
@@ -695,12 +556,10 @@
     display: none;
   }
 
-  :root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-toggle .theme-opt-dark,
   :root[data-theme="dark"] .theme-toggle .theme-opt-dark {
     display: none;
   }
 
-  :root:has(> head > meta[name="color-scheme"][content="dark"]) .theme-toggle .theme-opt-light,
   :root[data-theme="dark"] .theme-toggle .theme-opt-light {
     display: inline-flex;
     align-items: center;
@@ -714,7 +573,6 @@
     gap: 0.3rem;
   }
 
-  .menu-button,
   .menu-toggle {
     anchor-name: --menu-button;
     display: inline-flex;
@@ -732,7 +590,6 @@
     cursor: pointer;
   }
 
-  .menu-button:hover:not(:disabled),
   .menu-toggle:hover:not(:disabled) {
     background-color: var(--color-well);
   }
@@ -810,45 +667,47 @@
     text-underline-offset: 0.32em;
   }
 
-  .site-header.is-measuring * {
-    transition: none !important;
-  }
+  @media (min-width: 44rem) {
+    .site-header .menu-button,
+    .site-header .menu-toggle {
+      display: none;
+    }
 
-  .site-header.is-wide .menu-button,
-  .site-header.is-wide .menu-toggle {
-    display: none;
-  }
+    .site-header .site-menu,
+    .site-header .site-menu[popover]:not(:is(:popover-open, .\:popover-open)),
+    .site-header .site-menu[popover]:is(:popover-open, .\:popover-open) {
+      position: static;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.2rem;
+      inline-size: auto;
+      max-inline-size: none;
+      block-size: auto;
+      max-block-size: none;
+      overflow: visible;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background-color: transparent;
+      opacity: 1;
+      translate: none;
+    }
 
-  .site-header.is-wide .site-menu {
-    position: static;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.2rem;
-    inline-size: auto;
-    max-inline-size: none;
-    block-size: auto;
-    max-block-size: none;
-    overflow: visible;
-    margin: 0;
-    padding: 0;
-    border: 0;
-    background-color: transparent;
-  }
+    .site-header .site-menu a {
+      padding-block: 0.4rem;
+      padding-inline: 0.7rem;
+      border-radius: var(--radius-control);
+    }
 
-  .site-header.is-wide .site-menu a {
-    padding-block: 0.4rem;
-    padding-inline: 0.7rem;
-    border-radius: var(--radius-control);
-  }
-
-  .site-header.is-wide .site-menu a[aria-current="page"] {
-    background-color: transparent;
-    color: var(--color-ink);
-    text-decoration: none;
-    border-block-end: var(--rule-bar) solid var(--color-accent);
-    border-end-start-radius: 0;
-    border-end-end-radius: 0;
+    .site-header .site-menu a[aria-current="page"] {
+      background-color: transparent;
+      color: var(--color-ink);
+      text-decoration: none;
+      border-block-end: var(--rule-bar) solid var(--color-accent);
+      border-end-start-radius: 0;
+      border-end-end-radius: 0;
+    }
   }
 
   /* Main Structural Canvas (No cards-within-cards outer shell) */
@@ -904,21 +763,6 @@
     font-size: var(--text-sm);
     font-weight: 600;
     color: var(--color-ink-2);
-  }
-
-  .back-link {
-    display: inline-flex;
-    align-items: center;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    color: var(--color-accent);
-    text-decoration: none;
-    border-block-end: var(--rule-hair) solid var(--color-rule);
-    padding-block-end: 0.1rem;
-  }
-
-  .back-link:hover {
-    border-block-end-color: var(--color-accent);
   }
 
   /* Section Opener (Hallmark two-weight rule architecture) */
@@ -1131,46 +975,6 @@
     color: var(--color-accent);
   }
 
-  .kpi .kpi-income {
-    color: var(--color-income);
-  }
-
-  .kpi .kpi-expense {
-    color: var(--color-expense);
-  }
-
-  .kpi .kpi-sep {
-    color: var(--color-muted);
-    font-weight: 500;
-  }
-
-  .kpi-split-rows {
-    display: grid;
-    gap: 0.18rem;
-    margin-block: 0.08rem;
-  }
-
-  .kpi-split-row {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 0.5rem;
-    font-variant-numeric: tabular-nums lining-nums;
-  }
-
-  .kpi-split-tag {
-    font-size: var(--text-sm);
-    font-weight: 600;
-    color: var(--color-muted);
-  }
-
-  .kpi-split-row .kpi-income,
-  .kpi-split-row .kpi-expense {
-    font-size: var(--text-body);
-    font-weight: 700;
-    white-space: nowrap;
-  }
-
   .kpi .sub {
     font-size: 0.8125rem;
     color: var(--color-muted);
@@ -1232,15 +1036,6 @@
     margin-block-start: 1.5rem;
     margin-block-end: 0;
   }
-
-  .report-nav-group {
-    display: flex;
-    align-items: center;
-    gap: 0.45rem;
-    flex-wrap: wrap;
-  }
-
-
 
   .crumb-active {
     display: inline-flex;
@@ -1916,7 +1711,6 @@
       border-color: ButtonBorder;
     }
 
-    .site-header.is-wide .site-menu a[aria-current="page"],
     .site-menu a[aria-current="page"],
     .mode-btn[aria-pressed="true"],
     .year-chip[aria-pressed="true"],

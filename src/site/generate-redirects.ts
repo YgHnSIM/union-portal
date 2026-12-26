@@ -1,13 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CATEGORY_REGISTRY } from '../domain/content-graph.js';
-import { loadContentGraph } from '../storage/content-source.js';
-import { SITE_BASE_URL, escapeAttr, escapeHtml } from './shell.js';
+import {
+  FileSystemContentSource,
+  type ContentSource,
+} from '../storage/content-source.js';
+import {
+  SITE_BASE_URL,
+  escapeAttr,
+  escapeHtml,
+  serializeJsonForScript,
+} from './shell.js';
 
 export interface GenerateRedirectsOptions {
   projectRoot: string;
   baseUrl?: string;
   outDir?: string;
+  contentSource?: ContentSource;
 }
 
 export interface GenerateRedirectsResult {
@@ -19,7 +28,7 @@ export interface GenerateRedirectsResult {
 function renderRedirectHtml(targetUrl: string, label: string): string {
   const safeTarget = escapeAttr(targetUrl);
   const safeLabel = escapeHtml(label);
-  const jsTarget = JSON.stringify(targetUrl).replace(/</g, '\\u003c');
+  const jsTarget = serializeJsonForScript(targetUrl);
   return `<!DOCTYPE html>
 <html lang="ko">
 <head>
@@ -126,7 +135,9 @@ export async function generateRedirects(
     }
   }
 
-  const graph = loadContentGraph(projectRoot);
+  const contentSource =
+    options.contentSource ?? new FileSystemContentSource(projectRoot);
+  const graph = contentSource.load();
   for (const doc of graph.documents) {
     if (doc.workflow.visibility === 'internal_only') continue;
     const legacyRel = doc.route.replace(/^archive\//, '');

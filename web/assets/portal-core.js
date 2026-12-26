@@ -152,6 +152,15 @@
     var onEnter = opts && opts.onEnter;
     if (!input) return;
 
+    var debounceTimer = 0;
+    function flushApply() {
+      if (debounceTimer) {
+        window.clearTimeout(debounceTimer);
+        debounceTimer = 0;
+      }
+      if (typeof onApply === 'function') onApply();
+    }
+
     function syncClearBtn() {
       if (clearBtn) clearBtn.hidden = input.value.trim().length === 0;
     }
@@ -161,11 +170,15 @@
       event.preventDefault();
       if (event.isComposing || event.keyCode === 229) return;
       if (typeof onEnter === 'function') {
+        if (debounceTimer) {
+          window.clearTimeout(debounceTimer);
+          debounceTimer = 0;
+        }
         onEnter();
       } else if (form && typeof form.requestSubmit === 'function') {
         form.requestSubmit();
-      } else if (typeof onApply === 'function') {
-        onApply();
+      } else {
+        flushApply();
       }
     });
 
@@ -173,20 +186,25 @@
       form.addEventListener('submit', function (event) {
         event.preventDefault();
         syncClearBtn();
-        if (typeof onApply === 'function') onApply();
+        flushApply();
       });
     }
 
     input.addEventListener('input', function () {
       syncClearBtn();
-      if (typeof onApply === 'function') onApply();
+      if (typeof onApply !== 'function') return;
+      if (debounceTimer) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(function () {
+        debounceTimer = 0;
+        onApply();
+      }, 120);
     });
 
     if (clearBtn) {
       clearBtn.addEventListener('click', function () {
         input.value = '';
         syncClearBtn();
-        if (typeof onApply === 'function') onApply();
+        flushApply();
         input.focus();
       });
     }
@@ -199,7 +217,6 @@
     escapeHtml: escapeHtml,
     normalizeText: normalizeText,
     preferredScrollBehavior: preferredScrollBehavior,
-    fallbackCopy: fallbackCopy,
     copyText: copyText,
     initThemeToggle: initThemeToggle,
     bindImeSafeSearch: bindImeSafeSearch,

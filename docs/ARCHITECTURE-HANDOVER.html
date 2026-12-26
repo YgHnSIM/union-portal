@@ -1499,7 +1499,7 @@
                 <text x="482" y="291" text-anchor="middle" font-size="12.5" font-weight="800" fill="var(--ink-strong)">src/services/ (유즈케이스)</text>
                 <text x="482" y="310" text-anchor="middle" font-size="11" fill="var(--ink-body)">MemberService · syncConfig · syncLedger</text>
                 <text x="482" y="327" text-anchor="middle" font-size="11" fill="var(--ink-body)">exportPublic · exportMarkdown</text>
-                <text x="482" y="344" text-anchor="middle" font-size="11" fill="var(--ink-body)">auditPrivacy(읽기전용) · importLegacy</text>
+                <text x="482" y="344" text-anchor="middle" font-size="11" fill="var(--ink-body)">auditPrivacy(읽기전용)</text>
 
                 <rect x="364" y="374" width="236" height="90" rx="4" fill="var(--bg-sheet)" stroke="var(--color-cobalt)" stroke-width="1.6" />
                 <text x="482" y="397" text-anchor="middle" font-size="12.5" font-weight="800" fill="var(--ink-strong)">src/site/ &amp; reports/ &amp; pdf/</text>
@@ -2412,7 +2412,7 @@
                   <th scope="row">Services</th>
                   <td data-label="파일 경로"><code>src/services/sync-config.ts</code></td>
                   <td data-label="요약"><code>config/</code> 마스터 설정 DB 동기화</td>
-                  <td data-label="주요 심볼"><code>syncMasterConfig()</code>, <code>DEFAULT_OFFICIAL_UNIT_NAMES</code></td>
+                  <td data-label="주요 심볼"><code>syncMasterConfig()</code></td>
                   <td data-label="수정 시점"><code>units.json</code>·<code>coa.json</code> DB 반영 로직 수정 시</td>
                 </tr>
                 <tr>
@@ -2449,13 +2449,6 @@
                   <td data-label="요약">읽기 전용 원본·공개투영 개인정보 감사</td>
                   <td data-label="주요 심볼"><code>runPrivacyAudit()</code> (해시 누락·메타·규약 정본 제로-PII 감사)</td>
                   <td data-label="수정 시점">감사 범위나 리포트 출력 형식 조정 시</td>
-                </tr>
-                <tr>
-                  <th scope="row">Services</th>
-                  <td data-label="파일 경로"><code>src/services/import-legacy.ts</code></td>
-                  <td data-label="요약">구 저장소 일회성 데이터 이관</td>
-                  <td data-label="주요 심볼"><code>importLegacyData()</code></td>
-                  <td data-label="수정 시점">과거 이관 규칙 참고용 (일상 운영 시 수정 불필요)</td>
                 </tr>
                 <tr>
                   <th scope="row">Site</th>
@@ -2692,10 +2685,9 @@
               <span>PowerShell — union CLI 주요 서브커맨드 마스터 모음</span>
               <button type="button" class="copy-code-btn">복사</button>
             </div>
-            <pre class="code-body"># 1. DB 마이그레이션 · 마스터 설정 동기화 · 초기 이관 · 원장 단방향 동기화
+            <pre class="code-body"># 1. DB 마이그레이션 · 마스터 설정 동기화 · 원장 단방향 동기화
 npm run union -- migrate
 npm run union -- sync-config
-npm run union -- import-legacy --accounting c:\Accounting --workplace c:\workplace
 npm run union -- sync-ledger --file "C:\다운로드\ledger.xlsx"
 
 # 2. 조합원 관리 (list / join / withdraw / rejoin / transfer)

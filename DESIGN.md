@@ -10,9 +10,9 @@
 - 모든 상태·범주는 색상 단독으로 표시하지 않고 한글 범주명·부호(`+`/`-`, `원장 대조 필`)를 병기한다.
 
 ## 타이포그래피 (본문 3단계 규율)
-- 기본 서체(`--font-sans`): `Pretendard Variable → SUIT → Apple SD Gothic Neo → Malgun Gothic → system-ui`(동적 서브셋 웹폰트 로드). UI·일반 본문·표·수치 전반과 성명서·포털 홈 대제목(`800`)을 담당한다.
-- 성명서 본문 서체(`--font-statement`): `IBM Plex Sans KR(400·500·600·700) → var(--font-sans)`. 성명서 본문·결의문·마무리 강조 구절에 사용한다.
-- 규약 서문 서체(`--font-serif`): `MaruBuri(400·600·700) → AppleMyungjo → Batang → serif`. 규약 전문 서문에 사용한다.
+- 기본 서체(`--font-sans`): `Pretendard Variable → SUIT → Apple SD Gothic Neo → Malgun Gothic → system-ui`(단일 동적 서브셋 웹폰트 비차단 로드). UI·일반 본문·성명서·표·수치 전반과 포털 홈 대제목(`800`)을 담당한다.
+- 성명서 본문 서체(`--font-statement`): `var(--font-sans)`(Pretendard 단일 웹폰트 통일로 외부 폰트 요청·전송량 최소화).
+- 규약 서문·학습자료 명조(`--font-serif`): `AppleMyungjo → Batang → 바탕 → Georgia → serif`(추가 외부 웹폰트 요청 없는 시스템 명조 폴백).
 - 본문 크기 규율: 첫 화면 대표 디스플레이(`--text-display`)와 브랜드 제호를 제외한 본문 영역은 `--text-heading` / `--text-body`(`1rem`) / `--text-sm`(`0.875rem`) 3단계 스케일을 기본으로 하며, 다열 회계 원장·결산표 내부에만 `--text-table`(`0.8125rem`)을 허용한다.
 - 숫자는 `font-variant-numeric: tabular-nums lining-nums`로 정렬하며 UI·수치에 별도 고정폭 글꼴을 쓰지 않는다.
 - 한국어 줄바꿈: `word-break: keep-all` + `overflow-wrap: anywhere`. 거래번호·운영기간·건수는 줄바꿈 금지.

@@ -17,11 +17,49 @@ import {
   ContentGraphValidationError,
   type ContentSchemaBundle,
 } from '../domain/content-graph.js';
+import type { PrivacyHashIndex } from '../domain/privacy.js';
+import type {
+  OrgSummaryJson,
+  PublicDocumentLinksJson,
+  PublicLedgerJson,
+  PublicOfficialsJson,
+} from '../domain/public-projection.js';
 import {
   type StudyGuideSourceItem,
   validateStudyGuideEntry,
 } from '../domain/study-guide.js';
 import type { Account, Unit } from '../domain/types.js';
+
+export interface PortalCoaConfig {
+  accounts: Account[];
+  expenseTypes: string[];
+  fundTypes: string[];
+}
+
+export interface PortalConfigBundle {
+  coa: PortalCoaConfig;
+  units: Unit[];
+}
+
+export interface PublicProjectionBundle {
+  ledger: PublicLedgerJson | null;
+  ledgerRaw: string | null;
+  orgSummary: OrgSummaryJson | null;
+  orgSummaryRaw: string | null;
+  officials: PublicOfficialsJson | null;
+  officialsRaw: string | null;
+  links: PublicDocumentLinksJson | null;
+  linksRaw: string | null;
+  privacyHashes?: PrivacyHashIndex;
+  privacyHashesRaw?: string;
+}
+
+export interface DocumentAssetItem {
+  category: 'knowledge' | 'notice';
+  filename: string;
+  relOutPath: string;
+  content: Buffer;
+}
 
 export interface DocumentSourcePayload {
   docId: string;
@@ -39,8 +77,11 @@ export interface StandalonePrecedentItem {
 }
 
 export interface ContentSource {
-  validate(): { success: boolean; data?: ContentGraph; errors: string[] };
   load(): ContentGraph;
+  loadPortalConfig(): PortalConfigBundle;
+  loadPublicProjection(): PublicProjectionBundle;
+  readBranchSettlementsRaw(): string | null;
+  listDocumentAssets(): DocumentAssetItem[];
   validateBranchSettlements(
     units: Unit[],
     accounts: Account[],
@@ -96,14 +137,37 @@ function loadSchemaBundle(projectRoot: string): ContentSchemaBundle {
   };
 }
 
+export interface FileSystemContentSourceOptions {
+  memoize?: boolean;
+}
+
 export class FileSystemContentSource implements ContentSource {
   private readonly absRoot: string;
+  private readonly memoize: boolean;
+  private cachedGraph?: ContentGraph;
+  private cachedPortalConfig?: PortalConfigBundle;
+  private cachedPublicProjection?: PublicProjectionBundle;
+  private cachedBranchRaw?: string | null;
+  private cachedDocumentAssets?: DocumentAssetItem[];
+  private cachedBranch?: {
+    key: string;
+    result: { success: boolean; data: BranchSettlement[]; errors: string[] };
+  };
+  private cachedStudy?: {
+    success: boolean;
+    data: StudyGuideSourceItem[];
+    errors: string[];
+    warnings: string[];
+  };
+  private cachedBylaws?: BylawsSuiteData;
+  private cachedPrecedents?: StandalonePrecedentItem[];
 
-  constructor(projectRoot: string) {
+  constructor(projectRoot: string, options?: FileSystemContentSourceOptions) {
     this.absRoot = path.resolve(projectRoot);
+    this.memoize = Boolean(options?.memoize);
   }
 
-  validate(): { success: boolean; data?: ContentGraph; errors: string[] } {
+  private validateGraph(): { success: boolean; data?: ContentGraph; errors: string[] } {
     let schemas: ContentSchemaBundle;
     try {
       schemas = loadSchemaBundle(this.absRoot);
@@ -173,20 +237,103 @@ export class FileSystemContentSource implements ContentSource {
   }
 
   load(): ContentGraph {
-    const result = this.validate();
+    if (this.memoize && this.cachedGraph) return this.cachedGraph;
+    const result = this.validateGraph();
     if (!result.success || !result.data) {
       throw new ContentGraphValidationError(result.errors);
     }
+    if (this.memoize) this.cachedGraph = result.data;
     return result.data;
+  }
+
+  loadPortalConfig(): PortalConfigBundle {
+    if (this.memoize && this.cachedPortalConfig) return this.cachedPortalConfig;
+    const coa = JSON.parse(
+      readText(path.join(this.absRoot, 'config', 'coa.json')),
+    ) as PortalCoaConfig;
+    const unitsCfg = JSON.parse(
+      readText(path.join(this.absRoot, 'config', 'units.json')),
+    ) as { units: Unit[] };
+    const bundle: PortalConfigBundle = { coa, units: unitsCfg.units };
+    if (this.memoize) this.cachedPortalConfig = bundle;
+    return bundle;
+  }
+
+  loadPublicProjection(): PublicProjectionBundle {
+    if (this.memoize && this.cachedPublicProjection) return this.cachedPublicProjection;
+    const publicDir = path.join(this.absRoot, 'data', 'public');
+    const readOptional = <T>(filename: string): { parsed: T | null; raw: string | null } => {
+      const filePath = path.join(publicDir, filename);
+      if (!fs.existsSync(filePath)) return { parsed: null, raw: null };
+      const raw = fs.readFileSync(filePath, 'utf8');
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, '')) as T;
+      return { parsed, raw };
+    };
+    const ledger = readOptional<PublicLedgerJson>('ledger_public.json');
+    const orgSummary = readOptional<OrgSummaryJson>('org_summary.json');
+    const officials = readOptional<PublicOfficialsJson>('public_officials.json');
+    const links = readOptional<PublicDocumentLinksJson>('document_ledger_links.json');
+    const privacyHashes = readOptional<PrivacyHashIndex>('privacy_hashes.json');
+
+    const bundle: PublicProjectionBundle = {
+      ledger: ledger.parsed,
+      ledgerRaw: ledger.raw,
+      orgSummary: orgSummary.parsed,
+      orgSummaryRaw: orgSummary.raw,
+      officials: officials.parsed,
+      officialsRaw: officials.raw,
+      links: links.parsed,
+      linksRaw: links.raw,
+      privacyHashes: privacyHashes.parsed ?? undefined,
+      privacyHashesRaw: privacyHashes.raw ?? undefined,
+    };
+    if (this.memoize) this.cachedPublicProjection = bundle;
+    return bundle;
+  }
+
+  readBranchSettlementsRaw(): string | null {
+    if (this.memoize && this.cachedBranchRaw !== undefined) return this.cachedBranchRaw;
+    const dataPath = path.join(this.absRoot, '_source', 'accounting', 'branch-settlements.json');
+    const raw = fs.existsSync(dataPath) ? fs.readFileSync(dataPath, 'utf8') : null;
+    if (this.memoize) this.cachedBranchRaw = raw;
+    return raw;
+  }
+
+  listDocumentAssets(): DocumentAssetItem[] {
+    if (this.memoize && this.cachedDocumentAssets) return this.cachedDocumentAssets;
+    const items: DocumentAssetItem[] = [];
+    for (const cat of ['knowledge', 'notice'] as const) {
+      const srcDir = path.join(this.absRoot, '_source', cat);
+      if (!fs.existsSync(srcDir)) continue;
+      for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+        if (!entry.isFile() || entry.name.endsWith('.html') || entry.name.endsWith('.md')) {
+          continue;
+        }
+        items.push({
+          category: cat,
+          filename: entry.name,
+          relOutPath: `archive/${cat}/${entry.name}`,
+          content: fs.readFileSync(path.join(srcDir, entry.name)),
+        });
+      }
+    }
+    if (this.memoize) this.cachedDocumentAssets = items;
+    return items;
   }
 
   validateBranchSettlements(
     units: Unit[],
     accounts: Account[],
   ): { success: boolean; data: BranchSettlement[]; errors: string[] } {
+    const cacheKey = `${units.length}:${accounts.length}`;
+    if (this.memoize && this.cachedBranch?.key === cacheKey) {
+      return this.cachedBranch.result;
+    }
     const dataPath = path.join(this.absRoot, '_source', 'accounting', 'branch-settlements.json');
     if (!fs.existsSync(dataPath)) {
-      return { success: true, data: [], errors: [] };
+      const empty = { success: true, data: [], errors: [] };
+      if (this.memoize) this.cachedBranch = { key: cacheKey, result: empty };
+      return empty;
     }
     const schemaPath = path.join(
       this.absRoot,
@@ -235,11 +382,13 @@ export class FileSystemContentSource implements ContentSource {
       };
     }
 
-    return {
+    const ok = {
       success: true,
       data: schemaResult.data.settlements,
       errors: [],
     };
+    if (this.memoize) this.cachedBranch = { key: cacheKey, result: ok };
+    return ok;
   }
 
   loadBranchSettlements(units: Unit[], accounts: Account[]): BranchSettlement[] {
@@ -256,6 +405,7 @@ export class FileSystemContentSource implements ContentSource {
     errors: string[];
     warnings: string[];
   } {
+    if (this.memoize && this.cachedStudy) return this.cachedStudy;
     const studyRoot = path.join(this.absRoot, '_source', 'study');
     if (!fs.existsSync(studyRoot)) {
       return { success: true, data: [], errors: [], warnings: [] };
@@ -369,12 +519,14 @@ export class FileSystemContentSource implements ContentSource {
       }
     }
 
-    return {
+    const res = {
       success: errors.length === 0,
       data,
       errors,
       warnings,
     };
+    if (this.memoize) this.cachedStudy = res;
+    return res;
   }
 
   loadStudyGuides(graph?: ContentGraph): StudyGuideSourceItem[] {
@@ -398,6 +550,7 @@ export class FileSystemContentSource implements ContentSource {
   }
 
   loadBylawsSuite(): BylawsSuiteData {
+    if (this.memoize && this.cachedBylaws) return this.cachedBylaws;
     const unionDir = path.join(this.absRoot, '_source', 'union');
     const bylawsPath = path.join(unionDir, 'bylaws.md');
     const bylawsLawPath = path.join(unionDir, 'bylaws-law.json');
@@ -409,7 +562,7 @@ export class FileSystemContentSource implements ContentSource {
       ? readText(bylawsRevisionPath)
       : null;
 
-    return {
+    const suite: BylawsSuiteData = {
       bylaws: bylawsRaw !== null ? parseBylawsMarkdown(bylawsRaw) : null,
       bylawsRaw,
       bylawsLaw:
@@ -421,13 +574,19 @@ export class FileSystemContentSource implements ContentSource {
           : null,
       bylawsRevisionRaw,
     };
+    if (this.memoize) this.cachedBylaws = suite;
+    return suite;
   }
 
   loadStandalonePrecedents(): StandalonePrecedentItem[] {
+    if (this.memoize && this.cachedPrecedents) return this.cachedPrecedents;
     const srcDir = path.join(this.absRoot, '_source', 'precedents');
-    if (!fs.existsSync(srcDir)) return [];
+    if (!fs.existsSync(srcDir)) {
+      if (this.memoize) this.cachedPrecedents = [];
+      return [];
+    }
 
-    return fs
+    const items = fs
       .readdirSync(srcDir, { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith('.html'))
       .map((entry) => entry.name)
@@ -439,11 +598,17 @@ export class FileSystemContentSource implements ContentSource {
         relPath: `_source/precedents/${filename}`,
         html: readText(path.join(srcDir, filename)),
       }));
+    if (this.memoize) this.cachedPrecedents = items;
+    return items;
   }
 }
 
 export interface InMemoryContentSourceOptions {
   graph: ContentGraph;
+  portalConfig?: PortalConfigBundle;
+  publicProjection?: PublicProjectionBundle;
+  branchSettlementsRaw?: string | null;
+  documentAssets?: DocumentAssetItem[];
   branchSettlements?: BranchSettlement[];
   studyGuides?: StudyGuideSourceItem[];
   documentSources?: Record<string, DocumentSourcePayload> | Map<string, DocumentSourcePayload>;
@@ -453,6 +618,10 @@ export interface InMemoryContentSourceOptions {
 
 export class InMemoryContentSource implements ContentSource {
   private readonly graph: ContentGraph;
+  private readonly portalConfig?: PortalConfigBundle;
+  private readonly publicProjection?: PublicProjectionBundle;
+  private readonly branchSettlementsRaw: string | null;
+  private readonly documentAssets: DocumentAssetItem[];
   private readonly branchSettlements: BranchSettlement[];
   private readonly studyGuides: StudyGuideSourceItem[];
   private readonly documentSources: Map<string, DocumentSourcePayload>;
@@ -461,6 +630,10 @@ export class InMemoryContentSource implements ContentSource {
 
   constructor(options: InMemoryContentSourceOptions) {
     this.graph = options.graph;
+    this.portalConfig = options.portalConfig;
+    this.publicProjection = options.publicProjection;
+    this.branchSettlementsRaw = options.branchSettlementsRaw ?? null;
+    this.documentAssets = [...(options.documentAssets ?? [])];
     this.branchSettlements = [...(options.branchSettlements ?? [])];
     this.studyGuides = [...(options.studyGuides ?? [])];
     this.documentSources =
@@ -481,12 +654,30 @@ export class InMemoryContentSource implements ContentSource {
     this.precedents = [...(options.precedents ?? [])];
   }
 
-  validate(): { success: boolean; data?: ContentGraph; errors: string[] } {
-    return { success: true, data: this.graph, errors: [] };
-  }
-
   load(): ContentGraph {
     return this.graph;
+  }
+
+  loadPortalConfig(): PortalConfigBundle {
+    if (!this.portalConfig) {
+      throw new Error('InMemoryContentSource: portalConfig가 제공되지 않았습니다.');
+    }
+    return this.portalConfig;
+  }
+
+  loadPublicProjection(): PublicProjectionBundle {
+    if (!this.publicProjection) {
+      throw new Error('InMemoryContentSource: publicProjection이 제공되지 않았습니다.');
+    }
+    return this.publicProjection;
+  }
+
+  readBranchSettlementsRaw(): string | null {
+    return this.branchSettlementsRaw;
+  }
+
+  listDocumentAssets(): DocumentAssetItem[] {
+    return [...this.documentAssets];
   }
 
   validateBranchSettlements(): {
@@ -525,23 +716,4 @@ export class InMemoryContentSource implements ContentSource {
   loadStandalonePrecedents(): StandalonePrecedentItem[] {
     return this.precedents;
   }
-}
-
-export function loadContentGraph(projectRoot: string): ContentGraph {
-  return new FileSystemContentSource(projectRoot).load();
-}
-
-export function loadBranchSettlements(
-  projectRoot: string,
-  units: Unit[],
-  accounts: Account[],
-): BranchSettlement[] {
-  return new FileSystemContentSource(projectRoot).loadBranchSettlements(units, accounts);
-}
-
-export function loadStudyGuides(
-  projectRoot: string,
-  graph?: ContentGraph,
-): StudyGuideSourceItem[] {
-  return new FileSystemContentSource(projectRoot).loadStudyGuides(graph);
 }

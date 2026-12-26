@@ -12,7 +12,11 @@ import {
   validateCounterpartOrgUnits,
   type CounterpartOrgUnit,
 } from '../src/domain/counterpart-org.js';
-import { verifyCommitteeSyncSignature } from '../src/domain/organ-governance.js';
+import {
+  signTimestampedSyncPayload,
+  verifyTimestampedSyncSignature,
+} from '../src/domain/sync-auth.js';
+import { postSignedCommitteeJson } from '../src/services/committee-sync-http.js';
 import {
   HttpCounterpartOrgSyncTarget,
   activateOrgRevision,
@@ -221,6 +225,7 @@ test('사측 조직도 DB 버전관리: 활성 유일성·초안 복제·Diff·�
 
     const localTarget = new LocalSqliteCounterpartOrgTarget({
       dbPath: committeeDbPath,
+      journalMode: 'DELETE',
     });
     const synced = await syncCounterpartOrgCatalog({
       repos,
@@ -231,10 +236,10 @@ test('사측 조직도 DB 버전관리: 활성 유일성·초안 복제·Diff·�
     assert.equal(synced.results.length, 2);
     assert.equal(synced.payload.revisionId, 'pols-2027-01-01');
     assert.equal(synced.payload.units.length, 28);
-    assert.equal(await verifyCommitteeSyncSignature(secret, capturedTs, capturedRaw, capturedSig), true);
+    assert.equal(await verifyTimestampedSyncSignature(secret, capturedTs, capturedRaw, capturedSig), true);
 
     // Verify committee.db app_settings + audit_events
-    const cConn = await openSqliteConnection(committeeDbPath);
+    const cConn = await openSqliteConnection(committeeDbPath, { journalMode: 'DELETE' });
     try {
       const catRow = await cConn.client.execute(
         "SELECT value_json FROM app_settings WHERE key = 'counterpart_org_catalog'",
@@ -253,9 +258,43 @@ test('사측 조직도 DB 버전관리: 활성 유일성·초안 복제·Diff·�
   } finally {
     conn.close();
     await fs
-      .rm(tmpDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+      .rm(tmpDir, { recursive: true, force: true })
       .catch((err: NodeJS.ErrnoException) => {
         if (err?.code !== 'EBUSY' && err?.code !== 'EPERM') throw err;
       });
   }
+});
+
+test('sync-auth 서명 검증과 postSignedCommitteeJson HTTP 오류 처리를 검증한다', async () => {
+  const secret = 'direct-sync-auth-secret';
+  const ts = '1700000000000';
+  const rawBody = JSON.stringify({ hello: 'world' });
+
+  await assert.rejects(() => signTimestampedSyncPayload('   ', ts, rawBody));
+  const sig = await signTimestampedSyncPayload(secret, ts, rawBody);
+  assert.equal(await verifyTimestampedSyncSignature(secret, ts, rawBody, sig, 1700000001000), true);
+  assert.equal(
+    await verifyTimestampedSyncSignature(secret, ts, '{"hello":"tampered"}', sig, 1700000001000),
+    false,
+  );
+  assert.equal(
+    await verifyTimestampedSyncSignature(secret, ts, rawBody, sig, 1700000600000),
+    false,
+  );
+
+  await assert.rejects(
+    () =>
+      postSignedCommitteeJson({
+        endpointUrl: 'https://example.invalid/api/admin/sync',
+        secret,
+        payload: { ok: false },
+        label: '원격 동기화 테스트',
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ error: 'unauthorized' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+      }),
+    /원격 동기화 테스트 실패 \(HTTP 401\): unauthorized/,
+  );
 });

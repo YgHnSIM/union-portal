@@ -1,4 +1,3 @@
-import path from 'node:path';
 import type { ContentGraph } from '../domain/content-graph.js';
 import {
   STUDY_PRESET_MODES,
@@ -7,7 +6,6 @@ import {
   type StudyGuideTocItem,
 } from '../domain/study-guide.js';
 import type { DocumentRecordV3 } from '../domain/types.js';
-import { loadStudyGuides } from '../storage/content-source.js';
 import {
   type AssetManifest,
   SITE_BASE_URL,
@@ -19,6 +17,7 @@ import {
   renderSharedHeadMeta,
   renderThemeFoucScript,
   renderUnionEmblemSvg,
+  serializeJsonForScript,
 } from './shell.js';
 import { writeOutFile } from './site-context.js';
 
@@ -28,7 +27,7 @@ export interface BuildStudyGuidesResult {
 }
 
 function escapeJsonForScript(data: unknown): string {
-  return JSON.stringify(data).replace(/</g, '\\u003c').replace(/>/g, '\\u003e').replace(/&/g, '\\u0026');
+  return serializeJsonForScript(data);
 }
 
 function renderTocListHtml(
@@ -137,7 +136,7 @@ function renderReferenceIndexHtml(item: StudyGuideSourceItem): string {
         </div>`;
 }
 
-export function renderStudyGuideHtml(params: {
+function renderStudyGuideHtml(params: {
   item: StudyGuideSourceItem;
   parentDoc: DocumentRecordV3 | undefined;
   assets: AssetManifest;
@@ -221,9 +220,6 @@ ${renderSharedHeadMeta({
   includeTwitterCard: false,
 })}
 ${renderPretendardFontTags()}
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="${escapeAttr(studyCssHref)}">
 </head>
 <body>
@@ -359,14 +355,12 @@ ${item.bodyHtml.trim()}
 }
 
 export function buildStudyGuidePages(
-  projectRoot: string,
   outDir: string,
   graph: ContentGraph,
   assets: AssetManifest,
   baseUrl: string,
-  preloadedGuides?: StudyGuideSourceItem[],
+  guides: StudyGuideSourceItem[],
 ): BuildStudyGuidesResult {
-  const guides = preloadedGuides ?? loadStudyGuides(path.resolve(projectRoot), graph);
 
   for (const item of guides) {
     const parentDoc = graph.documentsById.get(item.manifest.parentKnowledgeId);

@@ -66,13 +66,20 @@ export interface ParsedHtmlDocument {
   parseErrors: string[];
 }
 
+export interface ParseHtmlDocumentOptions {
+  includeLocations?: boolean;
+}
+
 /**
- * Single-pass parse5 document parse with source line locations and structural error capture.
+ * Single-pass parse5 document parse with structural error capture (line/col emitted without location tree overhead).
  */
-export function parseHtmlDocument(html: string): ParsedHtmlDocument {
+export function parseHtmlDocument(
+  html: string,
+  options?: ParseHtmlDocumentOptions,
+): ParsedHtmlDocument {
   const parseErrors: string[] = [];
   const ast = parse5.parse(html, {
-    sourceCodeLocationInfo: true,
+    sourceCodeLocationInfo: Boolean(options?.includeLocations),
     onParseError: (err) => {
       if (STRUCTURAL_PARSE_ERROR_CODES.has(err.code)) {
         parseErrors.push(`L${err.startLine}:${err.startCol} ${err.code}`);

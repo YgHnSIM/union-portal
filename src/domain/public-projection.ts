@@ -144,7 +144,7 @@ export interface PublicDocumentLinksJson {
   }>;
 }
 
-export function toPublicLedgerRecord(entry: LedgerEntry): PublicLedgerRecord {
+function toPublicLedgerRecord(entry: LedgerEntry): PublicLedgerRecord {
   return {
     tx_id: entry.txId,
     unit: entry.unitName,
@@ -167,7 +167,7 @@ export function toPublicLedgerRecord(entry: LedgerEntry): PublicLedgerRecord {
   };
 }
 
-export function fromPublicLedgerRecord(
+function fromPublicLedgerRecord(
   record: PublicLedgerRecord,
   unitCode = '',
 ): LedgerEntry {

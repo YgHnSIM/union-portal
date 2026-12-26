@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import * as parse5 from 'parse5';
+import { CATEGORY_REGISTRY } from './content-graph.js';
 import {
   getAttr,
   isElement,
@@ -7,6 +8,10 @@ import {
   type AstDocument,
   type AstNode,
 } from './html-ast.js';
+import {
+  inferRoleScope,
+  isPortalEligibleRoleScope,
+} from './organ-governance.js';
 import {
   collectPersonEmails,
   collectPersonNames,
@@ -20,6 +25,7 @@ import {
 } from './public-projection.js';
 import type {
   DirectoryBundle,
+  DocumentRecordV3,
   LedgerEntry,
   PersonRole,
   PublicDisclosure,
@@ -62,10 +68,10 @@ export function assertValidRoleDisclosure(
   }
 }
 
-export const PHONE_RE = /01[016789]-?\d{3,4}-?\d{4}/g;
-export const PERSONAL_EMAIL_RE =
+const PHONE_RE = /01[016789]-?\d{3,4}-?\d{4}/g;
+const PERSONAL_EMAIL_RE =
   /[A-Za-z0-9._%+-]+@(?:naver\.com|gmail\.com|hanmail\.net|daum\.net|kakao\.com|nate\.com)\b/gi;
-export const GENERIC_FAMILY_EVENT_RE =
+const GENERIC_FAMILY_EVENT_RE =
   /[가-힣]{2,4}(?:님|팀장|조합원|위원장|사무국장)\s*(?:모친상|부친상|장인상|장모상|빙모상|빙부상|시모상|시부상|조모상|조부상)/g;
 
 export interface PrivacyHashIndex {
@@ -90,7 +96,7 @@ export interface PrivacyFinding {
   section?: string;
 }
 
-export function maskToken(value: string): string {
+function maskToken(value: string): string {
   const s = String(value ?? '').trim();
   if (!s) return '***';
   if (s.includes('@')) {
@@ -104,7 +110,7 @@ export function maskToken(value: string): string {
   return `${s[0]}${'*'.repeat(Math.max(1, s.length - 2))}${s[s.length - 1]}`;
 }
 
-export function isPublicOfficialOn(
+function isPublicOfficialOn(
   roles: PersonRole[],
   personId: string,
   isoDate?: string | null,
@@ -173,7 +179,7 @@ export function sanitizeLedgerRecords(
   });
 }
 
-export function hmacToken(token: string, salt: string): string {
+function hmacToken(token: string, salt: string): string {
   return createHmac('sha256', salt).update(token.normalize('NFC')).digest('hex');
 }
 
@@ -231,9 +237,10 @@ function scanTextWithHashSet(
 ): Array<{ hash: string; maskedToken: string }> {
   const hits: Array<{ hash: string; maskedToken: string }> = [];
   const seen = new Set<string>();
+  const normalizedText = text.normalize('NFC');
 
   const checkCandidate = (cand: string): void => {
-    const norm = cand.normalize('NFC').trim();
+    const norm = cand.trim();
     if (!norm || allowedNormalized.has(norm)) return;
     let matchedDigest: string | null;
     if (hmacMatchCache) {
@@ -241,12 +248,12 @@ function scanTextWithHashSet(
       if (cached !== undefined) {
         matchedDigest = cached;
       } else {
-        const digest = hmacToken(norm, salt);
+        const digest = createHmac('sha256', salt).update(norm).digest('hex');
         matchedDigest = hashSet.has(digest) ? digest : null;
         hmacMatchCache.set(norm, matchedDigest);
       }
     } else {
-      const digest = hmacToken(norm, salt);
+      const digest = createHmac('sha256', salt).update(norm).digest('hex');
       matchedDigest = hashSet.has(digest) ? digest : null;
     }
     if (matchedDigest !== null && !seen.has(matchedDigest)) {
@@ -257,7 +264,7 @@ function scanTextWithHashSet(
 
   // 1. Scan Hangul runs for lengths registered in index
   const hangulRunRe = /[가-힣]{2,}/g;
-  for (const match of text.matchAll(hangulRunRe)) {
+  for (const match of normalizedText.matchAll(hangulRunRe)) {
     const run = match[0];
     for (const len of hashIndex.hangulLengths) {
       if (run.length < len) continue;
@@ -267,22 +274,37 @@ function scanTextWithHashSet(
     }
   }
 
-  // 2. Scan multi-word Hangul/title phrases if present in index (e.g. 'OOO 반장')
+  // 2. Scan multi-word Hangul/title phrases (2-word and 3-word sliding windows across whitespace)
   if (hashIndex.phraseTokens) {
-    const phraseRe = /[가-힣A-Za-z0-9]{1,6}(?:\s+[가-힣A-Za-z0-9]{1,6}){1,2}/g;
-    for (const match of text.matchAll(phraseRe)) {
-      const collapsed = match[0].replace(/\s+/g, ' ');
-      checkCandidate(collapsed);
+    const wordMatches = [...normalizedText.matchAll(/[가-힣A-Za-z0-9]{1,6}/g)];
+    const isWsGap = (a: RegExpMatchArray, b: RegExpMatchArray): boolean =>
+      /^\s+$/.test(normalizedText.slice((a.index ?? 0) + a[0].length, b.index ?? 0));
+    for (let i = 0; i < wordMatches.length - 1; i += 1) {
+      const m1 = wordMatches[i]!;
+      const m2 = wordMatches[i + 1]!;
+      if (!isWsGap(m1, m2)) continue;
+      const pair = `${m1[0]} ${m2[0]}`;
+      if (/[가-힣]/.test(pair)) {
+        checkCandidate(pair);
+      }
+      if (i + 2 < wordMatches.length) {
+        const m3 = wordMatches[i + 2]!;
+        if (!isWsGap(m2, m3)) continue;
+        const triple = `${pair} ${m3[0]}`;
+        if (/[가-힣]/.test(triple)) {
+          checkCandidate(triple);
+        }
+      }
     }
   }
 
   // 3. Scan email and phone candidates
   const emailRe = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-  for (const match of text.matchAll(emailRe)) {
+  for (const match of normalizedText.matchAll(emailRe)) {
     checkCandidate(match[0]);
   }
   const phoneRe = /01[016789]-?\d{3,4}-?\d{4}/g;
-  for (const match of text.matchAll(phoneRe)) {
+  for (const match of normalizedText.matchAll(phoneRe)) {
     checkCandidate(match[0]);
     checkCandidate(match[0].replace(/\D/g, ''));
   }
@@ -290,7 +312,7 @@ function scanTextWithHashSet(
   return hits;
 }
 
-export function scanTextWithHashes(
+function scanTextWithHashes(
   text: string,
   hashIndex: PrivacyHashIndex,
   salt: string,
@@ -303,7 +325,7 @@ export function scanTextWithHashes(
   return scanTextWithHashSet(text, hashIndex, hashSet, salt, allowedNormalized);
 }
 
-export function isFinanceHeading(headingText: string): boolean {
+function isFinanceHeading(headingText: string): boolean {
   return /(?:재정\s*(?:현황|운영|결산|과\s*운영)|조합원\s*및\s*재정|찬조금|통장\s*잔액|수입·지출|지출\s*내역)/.test(
     headingText,
   );
@@ -351,7 +373,7 @@ interface PrivacyTextSegment {
   inFinanceZone: boolean;
 }
 
-export function resolveAllowedOfficialNames(
+function resolveAllowedOfficialNames(
   policy: PrivacyZonePolicy,
   verifier: PrivacyVerifierMaterial,
 ): Set<string> {
@@ -378,8 +400,8 @@ export function resolveAllowedOfficialNames(
         if (r.publicDisclosure !== 'public_official') continue;
         const p = personById.get(r.personId);
         if (!p?.name) continue;
-        const scope = r.roleScope ?? (p.kind === 'external' ? 'external_rep' : 'executive');
-        if (scope === 'external_rep' || scope === 'staff_rotating' || scope === 'other') continue;
+        const scope = inferRoleScope(r, p.kind);
+        if (!isPortalEligibleRoleScope(scope)) continue;
         if (p.kind !== 'member' && scope !== 'auditor') continue;
         if (isPublicOfficialOn(verifier.bundle.roles, r.personId, refDate)) {
           allowed.add(p.name);
@@ -447,7 +469,7 @@ function extractPrivacySegments(
     ): void => {
       if ('value' in node && node.nodeName === '#text') {
         if (!skipText) {
-          const baseLine = node.sourceCodeLocation?.startLine ?? 1;
+          const baseLine = node.sourceCodeLocation?.startLine ?? 0;
           const lines = String(node.value ?? '').split(/\r?\n/);
           for (let i = 0; i < lines.length; i += 1) {
             const text = lines[i] ?? '';
@@ -742,7 +764,85 @@ export function createPrivacyVerifier(
   };
 }
 
-export function verifyContentPrivacy(
+export function policyForDocument(
+  doc: Pick<DocumentRecordV3, 'dates' | 'topicIds'>,
+  currentYm?: string,
+): PrivacyZonePolicy {
+  return {
+    mode: 'tiered_public_activity',
+    refDate: doc.dates.eventOn ?? doc.dates.publishedOn ?? null,
+    ...(currentYm ? { currentYm } : {}),
+    allowHistoricalOfficials: Boolean(
+      !doc.dates.eventOn && doc.topicIds.includes('union-history'),
+    ),
+  };
+}
+
+export function policyForSiteRoute(params: {
+  route: string;
+  doc?: Pick<DocumentRecordV3, 'dates' | 'topicIds'>;
+  currentYm: string;
+  allPublicDocOfficialNames: ReadonlySet<string>;
+}): PrivacyZonePolicy | null {
+  const { route, doc, currentYm, allPublicDocOfficialNames } = params;
+  if (
+    route === 'index.html' ||
+    route.startsWith('accounting/') ||
+    route.startsWith('archive/precedents/')
+  ) {
+    return { mode: 'zero_pii' };
+  }
+  if (route.startsWith('union/')) {
+    return route === 'union/index.html'
+      ? { mode: 'active_portal_officials', currentYm }
+      : { mode: 'zero_pii' };
+  }
+  if (route.startsWith('archive/')) {
+    const isIndex =
+      route === 'archive/index.html' ||
+      CATEGORY_REGISTRY.some((c) => route === `${c.directory}/index.html`);
+    if (isIndex) {
+      return { mode: 'allowlist', allowedNames: allPublicDocOfficialNames };
+    }
+    return doc
+      ? policyForDocument(doc, currentYm)
+      : {
+          mode: 'tiered_public_activity',
+          refDate: null,
+          currentYm,
+          allowHistoricalOfficials: false,
+        };
+  }
+  return null;
+}
+
+export function verifyPublicProjectionTexts(
+  verifier: CompiledPrivacyVerifier,
+  files: ReadonlyArray<{ label: string; content: string; kind: 'officials' | 'zero_pii' }>,
+  officialsJson?: PublicOfficialsJson,
+): string[] {
+  const errors: string[] = [];
+  const allowedAllOfficials = new Set(
+    (officialsJson?.officials ?? []).map((o) => o.name).filter(Boolean),
+  );
+  for (const file of files) {
+    const policy: PrivacyZonePolicy =
+      file.kind === 'officials'
+        ? { mode: 'allowlist', allowedNames: allowedAllOfficials }
+        : { mode: 'zero_pii' };
+    const findings = verifier.verify({
+      format: 'text',
+      content: file.content,
+      policy,
+    });
+    for (const f of findings) {
+      errors.push(formatPrivacyFinding(file.label, f));
+    }
+  }
+  return errors;
+}
+
+function verifyContentPrivacy(
   input: VerifyContentPrivacyInput,
   verifier: PrivacyVerifierMaterial,
 ): PrivacyFinding[] {

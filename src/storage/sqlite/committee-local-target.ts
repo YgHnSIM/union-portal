@@ -23,7 +23,7 @@ import type {
   CounterpartOrgSyncResult,
   CounterpartOrgSyncTarget,
 } from '../../services/sync-org-catalog.js';
-import { openSqliteConnection } from './client.js';
+import { openSqliteConnection, type SqliteJournalMode } from './client.js';
 
 const DEFAULT_COMMITTEE_MIGRATIONS_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -168,9 +168,10 @@ async function applyCommitteeMigrationsOrBootstrap(
 async function withCommitteeClient<T>(
   dbPath: string,
   migrationsDir: string | undefined,
+  journalMode: SqliteJournalMode | undefined,
   fn: (client: Client) => Promise<T>,
 ): Promise<T> {
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(dbPath, journalMode ? { journalMode } : undefined);
   try {
     await applyCommitteeMigrationsOrBootstrap(conn.client, migrationsDir);
     return await fn(conn.client);
@@ -183,12 +184,18 @@ export class LocalSqliteCommitteeRosterTarget implements CommitteeRosterTarget {
   readonly name: string;
   private readonly dbPath: string;
   private readonly migrationsDir?: string;
+  private readonly journalMode?: SqliteJournalMode;
 
-  constructor(options: { dbPath: string; migrationsDir?: string }) {
+  constructor(options: {
+    dbPath: string;
+    migrationsDir?: string;
+    journalMode?: SqliteJournalMode;
+  }) {
     this.dbPath = path.resolve(options.dbPath);
     this.migrationsDir = options.migrationsDir
       ? path.resolve(options.migrationsDir)
       : undefined;
+    this.journalMode = options.journalMode;
     this.name = `local:${this.dbPath}`;
   }
 
@@ -201,7 +208,11 @@ export class LocalSqliteCommitteeRosterTarget implements CommitteeRosterTarget {
       throw new Error('initialPin은 4~6자리 숫자여야 합니다.');
     }
 
-    return withCommitteeClient(this.dbPath, this.migrationsDir, async (client) => {
+    return withCommitteeClient(
+      this.dbPath,
+      this.migrationsDir,
+      this.journalMode,
+      async (client) => {
       const nowIso = payload.syncedAt?.trim() || new Date().toISOString();
       const { votingCount, observerCount, quorumRequired } = summarizeOrganQuorum(payload.seats);
       if (votingCount === 0) {
@@ -314,12 +325,18 @@ export class LocalSqliteCounterpartOrgTarget implements CounterpartOrgSyncTarget
   readonly name: string;
   private readonly dbPath: string;
   private readonly migrationsDir?: string;
+  private readonly journalMode?: SqliteJournalMode;
 
-  constructor(options: { dbPath: string; migrationsDir?: string }) {
+  constructor(options: {
+    dbPath: string;
+    migrationsDir?: string;
+    journalMode?: SqliteJournalMode;
+  }) {
     this.dbPath = path.resolve(options.dbPath);
     this.migrationsDir = options.migrationsDir
       ? path.resolve(options.migrationsDir)
       : undefined;
+    this.journalMode = options.journalMode;
     this.name = `local:${this.dbPath}`;
   }
 
@@ -329,7 +346,11 @@ export class LocalSqliteCounterpartOrgTarget implements CounterpartOrgSyncTarget
       throw new Error(checked.error);
     }
 
-    return withCommitteeClient(this.dbPath, this.migrationsDir, async (client) => {
+    return withCommitteeClient(
+      this.dbPath,
+      this.migrationsDir,
+      this.journalMode,
+      async (client) => {
       const nowIso = checked.payload.syncedAt?.trim() || new Date().toISOString();
       const storedPayload: CounterpartOrgSyncPayload = {
         ...checked.payload,

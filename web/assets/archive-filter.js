@@ -75,7 +75,6 @@
 
     const cards = Array.from(results.querySelectorAll('.doc-card[data-category]'));
     const noResults = results.querySelector('.archive-no-results');
-    const olderDocuments = results.querySelector('[data-archive-older-documents]');
     [topicSelect, searchInput].forEach((control) => control.setAttribute('aria-controls', results.id));
     let currentState = stateFromLocation(topicSelect);
     let queryHistoryTimer;
@@ -89,7 +88,6 @@
       };
       const normalizedQuery = normalize(safeState.query);
       let visibleCount = 0;
-      let olderMatch = false;
 
       currentState = safeState;
       topicSelect.value = safeState.topic;
@@ -103,14 +101,10 @@
         card.hidden = !visible;
         if (visible) {
           visibleCount += 1;
-          if (olderDocuments && olderDocuments.contains(card)) olderMatch = true;
         }
       });
 
       if (noResults) noResults.hidden = visibleCount !== 0;
-      if (olderDocuments) {
-        olderDocuments.open = (safeState.topic !== 'all' || Boolean(safeState.query)) && olderMatch;
-      }
       summary.textContent = resultText(safeState, visibleCount);
       if (options && options.updateHistory) updateLocation(safeState, options.historyMode);
     }

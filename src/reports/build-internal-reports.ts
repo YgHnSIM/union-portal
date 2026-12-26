@@ -15,7 +15,13 @@ import {
   reconcileBranchGrantsWithHq,
   summarizeBranchSettlement,
 } from '../domain/branch-settlement.js';
-import type { Account, Unit } from '../domain/types.js';
+import {
+  renderAnnualCoaRows,
+  renderMonthlyTransactionRows,
+  renderRecentMonthlyRows,
+  renderReportKpiStrip,
+} from '../site/accounting-report-renderer.js';
+import type { CoaConfigJson } from '../site/site-context.js';
 import {
   escapeHtml as esc,
   fmtSigned,
@@ -27,6 +33,7 @@ import {
   renderMonthlyFlowSvg,
   renderUnitComparisonSvg,
 } from '../site/svg-charts.js';
+import type { Unit } from '../domain/types.js';
 import {
   type ContentSource,
   FileSystemContentSource,
@@ -49,12 +56,6 @@ export interface BuildInternalReportsResult {
   targetYear: number;
   totalRecords: number;
   unitBalances: Record<string, number>;
-}
-
-interface CoaConfigJson {
-  accounts: Account[];
-  expenseTypes: string[];
-  fundTypes: string[];
 }
 
 const STANDALONE_CSS = `
@@ -270,27 +271,18 @@ export async function buildInternalReports(
       ? summarizePeriod(entries.filter((r) => r.ym === prevYm))
       : undefined;
 
-    const recentRows: string[] = [];
-    const trendPoints: Array<{ label: string; inc: number; exp: number; endBal: number }> = [];
-    for (const pt of buildMonthlyBalanceSeries(entries, recentYms)) {
-      const ms = pt.summary;
-      trendPoints.push({
-        label: pt.key,
-        inc: ms.inc,
-        exp: ms.exp,
-        endBal: pt.closingBalance,
-      });
-      const cls = pt.key === targetMonth ? ' class="subtot"' : '';
-      recentRows.push(
-        `<tr${cls}><th scope="row">${esc(pt.key)}</th>
-          <td class="num" data-label="기초잔액">${fmtWon(pt.openingBalance)}</td>
-          <td class="num" data-label="외부 순수입">${fmtWon(ms.inc)}</td>
-          <td class="num" data-label="외부 순지출">${fmtWon(ms.exp)}</td>
-          <td class="num" data-label="내부이전(순)">${fmtWon(ms.trNet)}</td>
-          <td class="num" data-label="이월차액">${fmtWon(ms.adj)}</td>
-          <td class="num" data-label="기말잔액">${fmtWon(pt.closingBalance)}</td></tr>`,
-      );
-    }
+    const recentSeries = buildMonthlyBalanceSeries(entries, recentYms);
+    const trendPoints = recentSeries.map((pt) => ({
+      label: pt.key,
+      inc: pt.summary.inc,
+      exp: pt.summary.exp,
+      endBal: pt.closingBalance,
+    }));
+    const recentRowsHtml = renderRecentMonthlyRows(
+      recentSeries,
+      targetMonth,
+      'internal',
+    );
 
     const monthlyTrendSvg = renderMonthlyFlowSvg(
       trendPoints,
@@ -341,22 +333,7 @@ export async function buildInternalReports(
       )
       .join('\n');
 
-    const txRows = curr
-      .map((r) => {
-        const cls = r.gubun === '이월차액' ? ' class="muted"' : '';
-        const attrTxt = `${r.target}${r.attrYm ? ` (${r.attrYm})` : ''}`;
-        return `<tr${cls}><th scope="row">${esc(r.date)} · ${esc(r.mok)}</th>
-          <td class="ctr" data-label="회계단위">${esc(r.unitName)}</td>
-          <td class="ctr" data-label="구분">${esc(r.gubun)}</td>
-          <td data-label="계정(관·항·목)"><span class="coa-path"><span class="coa-gwan">${esc(r.gwan)} &gt;</span> <span class="coa-hang">${esc(r.hang)} &gt;</span> <b class="coa-mok">${esc(r.mok)}</b></span></td>
-          <td class="${r.expType ? 'ctr' : 'ctr empty-cell'}" data-label="지출형태">${esc(r.expType)}</td>
-          <td class="ctr" data-label="대상·귀속">${esc(attrTxt)}</td>
-          <td class="${r.inc ? 'num' : 'num empty-cell'}" data-label="수입">${r.inc ? fmtWon(r.inc) : ''}</td>
-          <td class="${r.exp ? 'num' : 'num empty-cell'}" data-label="지출">${r.exp ? fmtWon(r.exp) : ''}</td>
-          <td class="num" data-label="단위잔액">${fmtWon(r.unitBal)}</td>
-          <td class="${r.note ? '' : 'empty-cell'}" data-label="적요(비고)">${esc(r.note)}</td></tr>`;
-      })
-      .join('\n');
+    const txRows = renderMonthlyTransactionRows(curr, { audience: 'internal' });
 
     const duesGong = curr.filter((r) => r.mok === '공무직 조합비').reduce((a, r) => a + r.inc, 0);
     const duesGigan = curr.filter((r) => r.mok === '기간제 조합비').reduce((a, r) => a + r.inc, 0);
@@ -399,13 +376,16 @@ export async function buildInternalReports(
     </div>
   </header>
 
-  <div class="kpi-grid">
-    <div class="kpi"><div class="label">기초(이월) 잔액</div><div class="value">${fmtWon(priorBal + currSum.op)}원</div><div class="sub">전월 마감 승계</div></div>
-    <div class="kpi"><div class="label">당월 외부 순수입</div><div class="value">${fmtWon(currSum.inc)}원</div><div class="sub">조합비·기부·기타수입</div></div>
-    <div class="kpi"><div class="label">당월 외부 순지출</div><div class="value">${fmtWon(currSum.exp)}원</div><div class="sub">교부금 제외 실제 지출</div></div>
-    <div class="kpi"><div class="label">내부이전 (전입-전출)</div><div class="value">${fmtSigned(currSum.trNet)}원</div><div class="sub">전출 ${fmtWon(currSum.trOut)}원</div></div>
-    <div class="kpi"><div class="label">당월 기말잔액</div><div class="value">${fmtWon(endBal)}원</div><div class="sub">${esc(prevTxt)}</div></div>
-  </div>
+  ${renderReportKpiStrip(
+    [
+      { label: '기초(이월) 잔액', value: `${fmtWon(priorBal + currSum.op)}원`, sub: '전월 마감 승계' },
+      { label: '당월 외부 순수입', value: `${fmtWon(currSum.inc)}원`, sub: '조합비·기부·기타수입' },
+      { label: '당월 외부 순지출', value: `${fmtWon(currSum.exp)}원`, sub: '교부금 제외 실제 지출' },
+      { label: '내부이전 (전입-전출)', value: `${fmtSigned(currSum.trNet)}원`, sub: `전출 ${fmtWon(currSum.trOut)}원` },
+      { label: '당월 기말잔액', value: `${fmtWon(endBal)}원`, sub: prevTxt },
+    ],
+    { variant: 'standalone' },
+  )}
 
   <div class="chart-card full">${monthlyTrendSvg}</div>
 
@@ -413,7 +393,7 @@ export async function buildInternalReports(
   <div tabindex="0" role="region" aria-labelledby="sec-trend" class="table-wrapper">
     <table>
       <thead><tr><th>보고월</th><th>기초잔액</th><th>외부 순수입</th><th>외부 순지출</th><th>내부이전(순)</th><th>이월차액</th><th>기말잔액</th></tr></thead>
-      <tbody>${recentRows.join('\n')}</tbody>
+      <tbody>${recentRowsHtml}</tbody>
     </table>
   </div>
 
@@ -545,16 +525,12 @@ export async function buildInternalReports(
     );
 
     const annualSummaryRows = summarizeAnnualCoa(yRecs, prevRecs, coaCfg.accounts, currSum);
-    const coaRows = annualSummaryRows.map(
-      (row) => `<tr><th scope="row">${esc(row.mok)}</th>
-          <td class="ctr" data-label="구분">${esc(row.category)}</td>
-          <td data-label="관(대분류)">${esc(row.gwan)}</td>
-          <td data-label="항(중분류)">${esc(row.hang)}</td>
-          <td class="ctr" data-label="건수">${row.count}</td>
-          <td class="num" data-label="${prevYear}년">${prevSum ? fmtWon(row.prevAmount) : '-'}</td>
-          <td class="num" data-label="${targetYear}년"><b>${fmtWon(row.currentAmount)}</b></td>
-          <td class="num" data-label="전년 대비 증감">${prevSum ? fmtSigned(row.diffAmount) : '-'}</td>
-          <td class="num" data-label="비중">${row.pctText}</td></tr>`,
+    const coaRowsHtml = renderAnnualCoaRows(
+      annualSummaryRows,
+      prevYear,
+      targetYear,
+      Boolean(prevSum),
+      'internal',
     );
 
     const fundRows = summarizeByFund(yRecs, coaCfg.fundTypes)
@@ -673,13 +649,16 @@ export async function buildInternalReports(
     </div>
   </header>
 
-  <div class="kpi-grid">
-    <div class="kpi"><div class="label">기초 잔액</div><div class="value">${fmtWon(opBal)}원</div><div class="sub">${targetYear}년 개시</div></div>
-    <div class="kpi"><div class="label">외부 순수입</div><div class="value">${fmtWon(currSum.inc)}원</div><div class="sub">전년 대비 ${fmtSigned(currSum.inc - (prevSum?.inc ?? 0))}원</div></div>
-    <div class="kpi"><div class="label">외부 순지출</div><div class="value">${fmtWon(currSum.exp)}원</div><div class="sub">교부금 제외 순사업비</div></div>
-    <div class="kpi"><div class="label">지부 교부·지원(내부이전)</div><div class="value">${fmtWon(currSum.trOut)}원</div><div class="sub">환입 ${fmtWon(currSum.trIn)}원</div></div>
-    <div class="kpi"><div class="label">기말 통장잔액</div><div class="value">${fmtWon(endBal)}원</div><div class="sub">이월차액 ${fmtSigned(currSum.adj)}원 포함</div></div>
-  </div>
+  ${renderReportKpiStrip(
+    [
+      { label: '기초 잔액', value: `${fmtWon(opBal)}원`, sub: `${targetYear}년 개시` },
+      { label: '외부 순수입', value: `${fmtWon(currSum.inc)}원`, sub: `전년 대비 ${fmtSigned(currSum.inc - (prevSum?.inc ?? 0))}원` },
+      { label: '외부 순지출', value: `${fmtWon(currSum.exp)}원`, sub: '교부금 제외 순사업비' },
+      { label: '지부 교부·지원(내부이전)', value: `${fmtWon(currSum.trOut)}원`, sub: `환입 ${fmtWon(currSum.trIn)}원` },
+      { label: '기말 통장잔액', value: `${fmtWon(endBal)}원`, sub: `이월차액 ${fmtSigned(currSum.adj)}원 포함` },
+    ],
+    { variant: 'standalone' },
+  )}
 
   <h2>1. 재정 흐름 및 활동 비중 시각화 (SVG)</h2>
   <div class="chart-grid">
@@ -695,7 +674,7 @@ export async function buildInternalReports(
     <table>
       <thead><tr><th>목(활동)</th><th>구분</th><th>관(대분류)</th><th>항(중분류)</th><th>건수</th><th>${prevYear}년</th><th>${targetYear}년</th><th>증감</th><th>비중</th></tr></thead>
       <tbody>
-        ${coaRows.join('\n')}
+        ${coaRowsHtml}
         <tr class="subtot"><th scope="row">외부 순수입 합계</th><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="num" data-label="${prevYear}년">${prevSum ? fmtWon(prevSum.inc) : '-'}</td><td class="num" data-label="${targetYear}년">${fmtWon(currSum.inc)}</td><td class="num" data-label="증감">${prevSum ? fmtSigned(currSum.inc - prevSum.inc) : '-'}</td><td class="num" data-label="비중">100.0%</td></tr>
         <tr class="subtot"><th scope="row">외부 순지출 합계</th><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="num" data-label="${prevYear}년">${prevSum ? fmtWon(prevSum.exp) : '-'}</td><td class="num" data-label="${targetYear}년">${fmtWon(currSum.exp)}</td><td class="num" data-label="증감">${prevSum ? fmtSigned(currSum.exp - prevSum.exp) : '-'}</td><td class="num" data-label="비중">100.0%</td></tr>
         <tr class="tot"><th scope="row">본부 기준 총지출</th><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="num" data-label="${prevYear}년">${prevSum ? fmtWon(prevSum.hqExp) : '-'}</td><td class="num" data-label="${targetYear}년">${fmtWon(currSum.hqExp)}</td><td class="num" data-label="증감">${prevSum ? fmtSigned(currSum.hqExp - prevSum.hqExp) : '-'}</td><td class="num empty-cell"></td></tr>

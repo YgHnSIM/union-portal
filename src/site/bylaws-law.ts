@@ -18,28 +18,14 @@ import {
   computePrefixForRoute,
   escapeAttr,
   escapeHtml,
+  formatIsoDate,
   renderDocumentToolsWidget,
   renderPageShell,
   renderUnionSubnav,
 } from './shell.js';
 import { renderUnlistedBylawsSuiteNav } from './bylaws-revision.js';
 
-export type {
-  AmendmentHighlightItem,
-  BylawRefLink,
-  BylawsLawComparison,
-  BylawsLawDocument,
-  BylawsLawMeta,
-  ChapterMappingItem,
-  LawComparisonTopic,
-  LawDiagnosisSeverity,
-  LawReferenceEntry,
-  LawReferenceKind,
-  MandatoryArt11Item,
-  TftChecklistItem,
-};
-
-export const SEVERITY_META: Record<
+const SEVERITY_META: Record<
   LawDiagnosisSeverity,
   { label: string; shortLabel: string; description: string }
 > = {
@@ -65,7 +51,7 @@ export const SEVERITY_META: Record<
   },
 };
 
-export const LAW_TOPIC_META: Array<{ key: 'all' | LawComparisonTopic; label: string }> = [
+const LAW_TOPIC_META: Array<{ key: 'all' | LawComparisonTopic; label: string }> = [
   { key: 'all', label: '전체 주제' },
   { key: 'organization', label: '조직·자격' },
   { key: 'governance', label: '총회·소집·정합성' },
@@ -85,10 +71,6 @@ const REF_KIND_LABEL: Record<LawReferenceKind, string> = {
   precedent: '대법원 판례',
   interpretation: '행정해석',
 };
-
-function fmtDotDate(iso: string): string {
-  return iso.replace(/-/g, '.');
-}
 
 function renderBylawRefChip(ref: BylawRefLink): string {
   return `<a class="bylaw-ref-chip" href="bylaws.html#${escapeAttr(ref.id)}">${escapeHtml(ref.label)}</a>`;
@@ -326,7 +308,7 @@ export function buildBylawsLawHtml(
         <p class="lead">${escapeHtml(doc.meta.subtitle)}</p>
       </div>
       <div class="masthead-meta">
-        <span class="data-stamp">법령 시행일 ${escapeHtml(fmtDotDate(doc.meta.lawEffectiveOn))} · 조회일 ${escapeHtml(fmtDotDate(doc.meta.verifiedOn))}</span>
+        <span class="data-stamp">법령 시행일 ${escapeHtml(formatIsoDate(doc.meta.lawEffectiveOn))} · 조회일 ${escapeHtml(formatIsoDate(doc.meta.verifiedOn))}</span>
         <div class="bylaws-head-actions no-print">
           <a class="btn secondary small" href="bylaws-guide.html">규약 한눈에 보기</a>
           <a class="btn secondary small" href="bylaws.html">규약 전문 열람 →</a>

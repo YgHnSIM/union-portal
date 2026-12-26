@@ -2,7 +2,10 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { loadContentGraph } from '../storage/content-source.js';
+import {
+  FileSystemContentSource,
+  type ContentSource,
+} from '../storage/content-source.js';
 
 export type PdfPaperSize = 'A2' | 'A3' | 'A4';
 
@@ -12,6 +15,7 @@ export interface GeneratePdfOptions {
   size?: PdfPaperSize;
   outPath?: string;
   siteDir?: string;
+  contentSource?: ContentSource;
 }
 
 export interface GeneratePdfResult {
@@ -29,7 +33,7 @@ const PAPER_PAGE_CSS: Record<PdfPaperSize, string> = {
   A4: '@page { size: 210mm 297mm; margin: 12mm; }',
 };
 
-export function findBrowserExecutable(): string {
+function findBrowserExecutable(): string {
   const fromEnv = process.env.CHROME_PATH?.trim();
   if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
 
@@ -57,7 +61,9 @@ export async function generateDocumentPdf(
 ): Promise<GeneratePdfResult> {
   const projectRoot = path.resolve(options.projectRoot);
   const siteDir = path.resolve(options.siteDir ?? path.join(projectRoot, '_site'));
-  const graph = loadContentGraph(projectRoot);
+  const contentSource =
+    options.contentSource ?? new FileSystemContentSource(projectRoot);
+  const graph = contentSource.load();
   const doc = graph.documentsById.get(options.docId);
   if (!doc) {
     throw new Error(`문서를 찾을 수 없습니다: ${options.docId}`);
@@ -86,7 +92,7 @@ export async function generateDocumentPdf(
   ${PAPER_PAGE_CSS[size]}
   @media print {
     :root, body { color-scheme: only light !important; background: #ffffff !important; }
-    .no-print, .site-header, .site-footer, .document-tools, .newsletter-return-bar, .newsletter-chrome, .document-breadcrumb { display: none !important; }
+    .no-print, .site-header, .site-footer, .document-tools, .newsletter-chrome, .document-breadcrumb { display: none !important; }
   }
 </style>`;
   const patchedHtml = rawHtml.includes('</head>')

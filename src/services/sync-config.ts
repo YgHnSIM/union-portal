@@ -41,7 +41,7 @@ interface RawOrgansJson {
   }>;
 }
 
-export const DEFAULT_OFFICIAL_UNIT_NAMES: Record<
+const DEFAULT_OFFICIAL_UNIT_NAMES: Record<
   string,
   { official: string; short: string }
 > = {

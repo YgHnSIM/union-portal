@@ -9,7 +9,7 @@ export interface BlobStorage {
   list(prefix?: string): Promise<string[]>;
 }
 
-export function normalizeBlobKey(rawKey: string): string {
+function normalizeBlobKey(rawKey: string): string {
   const normalized = String(rawKey ?? '')
     .replace(/\\/g, '/')
     .trim()

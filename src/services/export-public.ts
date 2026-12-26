@@ -4,8 +4,6 @@ import { buildPublicProjectionSnapshot } from '../domain/public-projection.js';
 import { ensureLocalPrivacySalt } from '../storage/privacy-salt.js';
 import type { UnionRepositories } from '../storage/repositories.js';
 
-export { ensureLocalPrivacySalt };
-
 export async function exportPublicProjection(options: {
   projectRoot: string;
   repos: UnionRepositories;

@@ -1,13 +1,13 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import * as parse5 from 'parse5';
 import type { DefaultTreeAdapterTypes } from 'parse5';
 import { computePeriodBalanceSnapshot } from '../../domain/accounting.js';
+import type { ContentSource } from '../../storage/content-source.js';
 import {
   CATEGORY_BY_ID,
   CATEGORY_REGISTRY,
   type ContentGraph,
 } from '../../domain/content-graph.js';
+import { isElement, visitNodes } from '../../domain/html-ast.js';
 import type {
   OrgSummaryJson,
   PublicLedgerRecord,
@@ -19,7 +19,8 @@ import type {
   LedgerEntry,
 } from '../../domain/types.js';
 import { renderHistoryFeaturePage } from '../history-renderer.js';
-import { findMarkdownSyntaxResidues, renderMomMarkdown, type TocItem } from '../mom-renderer.js';
+import { findMarkdownSyntaxResidues } from '../markdown.js';
+import { renderMomMarkdown, type TocItem } from '../mom-renderer.js';
 import {
   type AssetManifest,
   assetHref,
@@ -37,14 +38,13 @@ import {
   cardTitleOf,
   primaryDateOf,
   sortDocumentsDesc,
+  writeOutBuffer,
   writeOutFile,
 } from '../site-context.js';
 import {
   inspectStatementFragment,
-  isElement,
   normalizeTitleLines,
   selectPrintDensity,
-  visitNodes,
 } from '../../domain/statement-document.js';
 
 function renderDocumentToc(toc: TocItem[]): string {
@@ -406,7 +406,7 @@ function extractMainElementInnerHtml(rawHtml: string, srcPath: string): {
 }
 
 export function buildArchiveDetailPages(
-  projectRoot: string,
+  contentSource: ContentSource,
   outDir: string,
   graph: ContentGraph,
   entries: LedgerEntry[],
@@ -421,16 +421,9 @@ export function buildArchiveDetailPages(
   let unlisted = 0;
   let skippedInternal = 0;
 
-  // Copy non-HTML, non-Markdown sibling assets (images/pdfs) from _source/knowledge and _source/notice
-  for (const cat of ['knowledge', 'notice'] as const) {
-    const srcDir = path.join(projectRoot, '_source', cat);
-    if (!fs.existsSync(srcDir)) continue;
-    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
-      if (!entry.isFile() || entry.name.endsWith('.html') || entry.name.endsWith('.md')) continue;
-      const dest = path.join(outDir, 'archive', cat, entry.name);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.copyFileSync(path.join(srcDir, entry.name), dest);
-    }
+  // Copy non-HTML, non-Markdown sibling assets (images/pdfs) from ContentSource
+  for (const asset of contentSource.listDocumentAssets()) {
+    writeOutBuffer(outDir, asset.relOutPath, asset.content);
   }
 
   for (const doc of graph.documents) {
@@ -529,12 +522,12 @@ export function buildArchiveDetailPages(
     }
 
     if (doc.category === 'statement') {
-      const srcPath = graph.sourcePathsById.get(doc.id);
-      if (!srcPath || !fs.existsSync(srcPath)) {
+      const docSrc = contentSource.readDocumentSource(doc.id, graph);
+      if (!docSrc) {
         throw new Error(`성명서 본문 조각 파일이 없습니다: ${doc.id}`);
       }
-      const fragment = fs.readFileSync(srcPath, 'utf8').replace(/^\uFEFF/, '');
-      const analysis = inspectStatementFragment(fragment, srcPath);
+      const fragment = docSrc.content;
+      const analysis = inspectStatementFragment(fragment, docSrc.relLabel);
       const rawLines = doc.presentation?.print?.titleLines;
       const lines = normalizeTitleLines(doc.title, rawLines);
       const density = selectPrintDensity(analysis.metrics, doc.title, lines);
@@ -608,7 +601,6 @@ export function buildArchiveDetailPages(
         modifiedTime: doc.dates.modifiedOn,
         keywords: topicLabels,
         styles: ['archive', 'document-tools'],
-        fonts: ['statement'],
         extraHeadHtml: '<style>@media print { @page { size: 420mm 594mm; margin: 10mm 15mm; } }</style>',
         bodyHtml,
         extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'document-tools.js', assets))}" defer></script>`,
@@ -618,12 +610,12 @@ export function buildArchiveDetailPages(
     }
 
     if (doc.category === 'newsletter') {
-      const srcPath = graph.sourcePathsById.get(doc.id);
-      if (!srcPath || !fs.existsSync(srcPath)) {
+      const docSrc = contentSource.readDocumentSource(doc.id, graph);
+      if (!docSrc) {
         throw new Error(`소식지 원본 HTML이 없습니다: ${doc.id}`);
       }
-      const rawHtml = fs.readFileSync(srcPath, 'utf8').replace(/^\uFEFF/, '');
-      const { innerHtml: mainInnerHtml } = extractMainElementInnerHtml(rawHtml, srcPath);
+      const rawHtml = docSrc.content;
+      const { innerHtml: mainInnerHtml } = extractMainElementInnerHtml(rawHtml, docSrc.relLabel);
 
       const nlDate = primaryDateOf(doc) || doc.id;
       const bodyHtml = `
@@ -662,17 +654,17 @@ export function buildArchiveDetailPages(
     }
 
     // knowledge & notice (supports .md feature/markdown sources and .html fragments)
-    const srcPath = graph.sourcePathsById.get(doc.id);
-    if (!srcPath || !fs.existsSync(srcPath)) {
+    const docSrc = contentSource.readDocumentSource(doc.id, graph);
+    if (!docSrc) {
       throw new Error(`문서 원본 파일이 없습니다: ${doc.id}`);
     }
-    const rawSource = fs.readFileSync(srcPath, 'utf8').replace(/^\uFEFF/, '');
+    const rawSource = docSrc.content;
 
-    if (srcPath.endsWith('.md')) {
+    if (docSrc.format === 'markdown') {
       const residues = findMarkdownSyntaxResidues(rawSource);
       if (residues.length > 0) {
         throw new Error(
-          `${srcPath}:${residues[0]!.line}:${residues[0]!.column} ${residues[0]!.message}`,
+          `${docSrc.relLabel}:${residues[0]!.line}:${residues[0]!.column} ${residues[0]!.message}`,
         );
       }
 
@@ -699,7 +691,6 @@ export function buildArchiveDetailPages(
           modifiedTime: doc.dates.modifiedOn,
           keywords: topicLabels,
           styles: ['archive', 'document-tools', 'history'],
-          fonts: ['statement'],
           bodyHtml,
           extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'document-tools.js', assets))}" defer></script>`,
         });
@@ -760,7 +751,7 @@ export function buildArchiveDetailPages(
       .map((m) => m[0])
       .join('\n');
 
-    const { mainEl, innerHtml } = extractMainElementInnerHtml(rawHtml, srcPath);
+    const { mainEl, innerHtml } = extractMainElementInnerHtml(rawHtml, docSrc.relLabel);
     const mainInnerHtml = innerHtml
       .replace(/<!--\s*document-tools:start\s*-->[\s\S]*?<!--\s*document-tools:end\s*-->/gi, '')
       .replace(/href=(["'])\.\.\/MoM\//g, 'href=$1../mom/')
@@ -776,12 +767,8 @@ export function buildArchiveDetailPages(
     const idAttr = origId ? ` id="${escapeAttr(origId)}"` : '';
     const skipAutoToc = mainEl.attrs.find((a) => a.name === 'data-skip-auto-toc')?.value;
     const skipAutoTocAttr = skipAutoToc ? ` data-skip-auto-toc="${escapeAttr(skipAutoToc)}"` : '';
-    const isHistoryFeature = origClasses.includes('history-feature');
     const usesLightWrapper =
-      !isHistoryFeature &&
-      (inlineStyles.length > 0 ||
-        origClasses.includes('archive-container') ||
-        origClasses.includes('history-container'));
+      inlineStyles.length > 0 || origClasses.includes('archive-container');
     const articleClasses = usesLightWrapper
       ? `${origClasses} print-light-surface`
       : origClasses;
@@ -818,10 +805,7 @@ export function buildArchiveDetailPages(
       publishedTime: doc.dates.publishedOn,
       modifiedTime: doc.dates.modifiedOn,
       keywords: topicLabels,
-      styles: isHistoryFeature
-        ? ['archive', 'document-tools', 'history']
-        : ['archive', 'document-tools'],
-      fonts: isHistoryFeature ? ['statement'] : undefined,
+      styles: ['archive', 'document-tools'],
       extraHeadHtml,
       bodyHtml,
       extraScriptsHtml: extraScripts,

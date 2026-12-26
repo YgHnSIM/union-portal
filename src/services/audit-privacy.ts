@@ -1,19 +1,14 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { validateLedgerRecords } from '../domain/accounting.js';
 import {
   computePrivacyHashes,
   createPrivacyVerifier,
-  formatPrivacyFinding,
+  policyForDocument,
+  verifyPublicProjectionTexts,
   type PrivacyFinding,
-  type PrivacyHashIndex,
   type PrivacyVerifierMaterial,
 } from '../domain/privacy.js';
-import {
-  publicLedgerToEntries,
-  type PublicLedgerJson,
-  type PublicOfficialsJson,
-} from '../domain/public-projection.js';
+import { publicLedgerToEntries } from '../domain/public-projection.js';
 import {
   FileSystemContentSource,
   type ContentSource,
@@ -43,25 +38,23 @@ export async function runPrivacyAudit(options: {
   contentSource?: ContentSource;
 }): Promise<PrivacyAuditReport> {
   const { projectRoot, repos } = options;
-  const publicDir = path.join(projectRoot, 'data', 'public');
+  const contentSource =
+    options.contentSource ?? new FileSystemContentSource(projectRoot);
   const [accounts, bundle] = await Promise.all([
     repos.accounts.listAll(),
     repos.people.getDirectoryBundle(),
   ]);
 
   const salt = readConfiguredPrivacySalt(projectRoot);
-  const hashIndex = JSON.parse(
-    await fs.readFile(path.join(publicDir, 'privacy_hashes.json'), 'utf8'),
-  ) as PrivacyHashIndex;
-
-  let officialsJson: PublicOfficialsJson | undefined;
-  try {
-    officialsJson = JSON.parse(
-      await fs.readFile(path.join(publicDir, 'public_officials.json'), 'utf8'),
-    ) as PublicOfficialsJson;
-  } catch {
-    officialsJson = undefined;
+  const projection = contentSource.loadPublicProjection();
+  if (!projection.privacyHashes) {
+    throw new Error('해시 인덱스 파일이 없습니다: data/public/privacy_hashes.json');
   }
+  if (!projection.ledger) {
+    throw new Error('공개 원장 파일이 없습니다: data/public/ledger_public.json');
+  }
+  const hashIndex = projection.privacyHashes;
+  const officialsJson = projection.officials ?? undefined;
 
   const verifier: PrivacyVerifierMaterial = {
     bundle,
@@ -73,10 +66,7 @@ export async function runPrivacyAudit(options: {
 
   // 1. Validate public ledger JSON math & COA
   const publicLedgerErrors: string[] = [];
-  const pubLedgerRaw = JSON.parse(
-    await fs.readFile(path.join(publicDir, 'ledger_public.json'), 'utf8'),
-  ) as PublicLedgerJson;
-  const pubEntries = publicLedgerToEntries(pubLedgerRaw);
+  const pubEntries = publicLedgerToEntries(projection.ledger);
   const mathRes = validateLedgerRecords(pubEntries, accounts);
   publicLedgerErrors.push(...mathRes.errors);
 
@@ -97,36 +87,26 @@ export async function runPrivacyAudit(options: {
     }
   }
 
-  const allowedAllOfficials = new Set(
-    (officialsJson?.officials ?? []).map((o) => o.name).filter(Boolean),
-  );
-  const publicFiles = (await fs.readdir(publicDir)).filter((f) =>
-    f.endsWith('.json'),
-  );
-  let publicFilesScanned = 0;
-
-  for (const fname of publicFiles) {
-    if (fname === 'privacy_hashes.json') continue;
-    const text = await fs.readFile(path.join(publicDir, fname), 'utf8');
-    publicFilesScanned += 1;
-
-    const policy =
-      fname === 'public_officials.json'
-        ? { mode: 'allowlist' as const, allowedNames: allowedAllOfficials }
-        : { mode: 'zero_pii' as const };
-    const findings = publicVerifier.verify({
-      format: 'text',
-      content: text,
-      policy,
-    });
-    for (const f of findings) {
-      publicPrivacyErrors.push(formatPrivacyFinding(fname, f));
-    }
+  const publicProjectionFiles: Array<{
+    label: string;
+    content: string;
+    kind: 'officials' | 'zero_pii';
+  }> = [];
+  for (const { fname, text, kind } of [
+    { fname: 'ledger_public.json', text: projection.ledgerRaw, kind: 'zero_pii' as const },
+    { fname: 'org_summary.json', text: projection.orgSummaryRaw, kind: 'zero_pii' as const },
+    { fname: 'public_officials.json', text: projection.officialsRaw, kind: 'officials' as const },
+    { fname: 'document_ledger_links.json', text: projection.linksRaw, kind: 'zero_pii' as const },
+  ]) {
+    if (text === null) continue;
+    publicProjectionFiles.push({ label: fname, content: text, kind });
   }
+  const publicFilesScanned = publicProjectionFiles.length;
+  publicPrivacyErrors.push(
+    ...verifyPublicProjectionTexts(publicVerifier, publicProjectionFiles, officialsJson),
+  );
 
   // 3. Audit all _source documents under tiered privacy policy (ADR-0003)
-  const contentSource =
-    options.contentSource ?? new FileSystemContentSource(projectRoot);
   const graph = contentSource.load();
   const documentFindings: DocumentAuditSummary[] = [];
   let documentsAudited = 0;
@@ -136,12 +116,7 @@ export async function runPrivacyAudit(options: {
     if (doc.workflow.visibility === 'internal_only') continue;
     documentsAudited += 1;
 
-    const policy = {
-      mode: 'tiered_public_activity' as const,
-      refDate: doc.dates.eventOn ?? doc.dates.publishedOn,
-      allowHistoricalOfficials:
-        !doc.dates.eventOn && doc.topicIds.includes('union-history'),
-    };
+    const policy = policyForDocument(doc);
     const combinedFindings: PrivacyFinding[] = [];
 
     // Audit title & summary metadata for non-internal documents

@@ -16,7 +16,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-and-deploy:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -31,19 +35,37 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run unit & integration tests
-        run: npm test
-
-      - name: Build static portal (_site)
-        run: npm run build:site
-
-      - name: Validate built site (CI privacy & integrity gate)
+      - name: Typecheck, test, build & validate in parallel
         env:
           PRIVACY_HMAC_SALT: ${{ secrets.PRIVACY_HMAC_SALT }}
-        run: npm run validate:ci
+        run: |
+          set -uo pipefail
+          log_dir="$(mktemp -d)"
+          npm run typecheck > "$log_dir/typecheck.log" 2>&1 &
+          pid_tc=$!
+          npm test > "$log_dir/test.log" 2>&1 &
+          pid_test=$!
+          node --import tsx src/cli/index.ts build-and-validate --ci > "$log_dir/site.log" 2>&1 &
+          pid_site=$!
+
+          rc_tc=0; wait "$pid_tc" || rc_tc=$?
+          rc_test=0; wait "$pid_test" || rc_test=$?
+          rc_site=0; wait "$pid_site" || rc_site=$?
+
+          echo "::group::Typecheck (exit=$rc_tc)"
+          cat "$log_dir/typecheck.log"
+          echo "::endgroup::"
+          echo "::group::Tests (exit=$rc_test)"
+          cat "$log_dir/test.log"
+          echo "::endgroup::"
+          echo "::group::Build & Validate CI (exit=$rc_site)"
+          cat "$log_dir/site.log"
+          echo "::endgroup::"
+          rm -rf "$log_dir"
+
+          if [ "$rc_tc" -ne 0 ] || [ "$rc_test" -ne 0 ] || [ "$rc_site" -ne 0 ]; then
+            exit 1
+          fi
 
       - name: Configure GitHub Pages
         if: github.ref == 'refs/heads/main'
@@ -57,14 +79,7 @@ jobs:
         with:
           path: _site
 
-  deploy:
-    if: github.ref == 'refs/heads/main'
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
       - name: Deploy to GitHub Pages
+        if: github.ref == 'refs/heads/main'
         id: deployment
         uses: actions/deploy-pages@v4

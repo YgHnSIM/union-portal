@@ -35,7 +35,7 @@ export interface RawJsonLedgerRow {
   memo?: string;
 }
 
-export function buildUnitLookup(units: Unit[]): Map<string, string> {
+function buildUnitLookup(units: Unit[]): Map<string, string> {
   const map = new Map<string, string>();
   for (const u of units) {
     map.set(u.code.toUpperCase(), u.code);
@@ -122,7 +122,7 @@ function cellToInt(value: ExcelJS.CellValue): number {
   return Number.isFinite(parsed) ? Math.round(parsed) : 0;
 }
 
-export async function parseLedgerFromXlsx(
+async function parseLedgerFromXlsx(
   xlsxPath: string,
   unitLookup: Map<string, string>,
 ): Promise<LedgerEntry[]> {
@@ -170,7 +170,7 @@ export async function parseLedgerFromXlsx(
   return entries;
 }
 
-export async function parseLedgerFromJson(
+async function parseLedgerFromJson(
   jsonPath: string,
   unitLookup: Map<string, string>,
 ): Promise<LedgerEntry[]> {
@@ -205,7 +205,7 @@ export async function parseLedgerFromJson(
   });
 }
 
-export function computeLedgerPersonLinks(
+function computeLedgerPersonLinks(
   entries: LedgerEntry[],
   allPeople: Person[],
 ): LedgerPersonLink[] {

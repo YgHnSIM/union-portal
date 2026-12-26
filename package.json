@@ -19,12 +19,13 @@
     "export:public": "node --import tsx src/cli/index.ts export-public",
     "audit:privacy": "node --import tsx src/cli/index.ts audit-privacy",
     "build:site": "node --import tsx src/cli/index.ts build-site",
+    "build:chart-vendor": "node --import tsx src/site/vendor/build-chart-bundle.ts",
     "build:reports": "node --import tsx src/cli/index.ts build-reports",
     "validate:site": "node --import tsx src/cli/index.ts validate-site",
     "validate:ci": "node --import tsx src/cli/index.ts validate-site --ci",
     "generate:redirects": "node --import tsx src/cli/index.ts generate-redirects",
     "check:local": "npm run typecheck && npm test && npm run audit:privacy && npm run build:site && npm run validate:site",
-    "check:ci": "npm run typecheck && npm test && npm run build:site && npm run validate:ci",
+    "check:ci": "npm run typecheck && npm test && node --import tsx src/cli/index.ts build-and-validate --ci",
     "prepare:hooks": "git config core.hooksPath .githooks"
   },
   "dependencies": {
@@ -40,7 +41,8 @@
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^24.0.0",
-    "drizzle-kit": "^0.31.11",
+    "chart.js": "4.4.7",
+    "esbuild": "^0.25.12",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

@@ -20,16 +20,25 @@ import {
   groupBranchSettlementsForSite,
 } from './branch-settlements.js';
 import {
+  PUBLIC_GUBUN_LABELS,
+  renderAnnualCoaRows,
+  renderMonthlyTransactionRows,
+  renderRecentMonthlyRows,
+  renderReportKpiStrip,
+} from '../accounting-report-renderer.js';
+import {
   type AssetManifest,
   assetHref,
   computePrefixForRoute,
   escapeAttr,
   escapeHtml,
   fmtMan,
+  fmtSigned,
   fmtWon,
   hashedSiteHref,
   renderAccountingSubnav,
   renderPageShell,
+  serializeJsonForScript,
   writeHashedSiteAsset,
 } from '../shell.js';
 import {
@@ -76,18 +85,18 @@ export function buildAccountingPages(
   writeOutFile(
     outDir,
     'accounting/data/public_ledger.json',
-    JSON.stringify(ledger, null, 2) + '\n',
+    JSON.stringify(ledger) + '\n',
   );
   writeHashedSiteAsset(
     outDir,
     'accounting/data/public_ledger.js',
-    `window.__PUBLIC_LEDGER__ = ${JSON.stringify(clientLedger).replace(/</g, '\\u003c')};\n`,
+    `window.__PUBLIC_LEDGER__ = ${serializeJsonForScript(clientLedger)};\n`,
     assets,
   );
   writeHashedSiteAsset(
     outDir,
     'accounting/data/public_links.js',
-    `window.__PUBLIC_DOC_LINKS__ = ${JSON.stringify(publicLinks).replace(/</g, '\\u003c')};\n`,
+    `window.__PUBLIC_DOC_LINKS__ = ${serializeJsonForScript(publicLinks)};\n`,
     assets,
   );
 
@@ -99,8 +108,19 @@ export function buildAccountingPages(
     linksByTx.set(lk.txId, arr);
   }
 
+  const months = [...new Set(entries.map((r) => r.ym).filter(Boolean))].sort();
+  const years = [...new Set(entries.map((r) => r.year).filter(Boolean))].sort((a, b) => a - b);
+
+  // Map financePeriod -> public MoM document for report-to-MoM cross-linking
+  const momByFinancePeriod = new Map<string, DocumentRecordV3>();
+  for (const d of graph.listedDocuments) {
+    if (d.category === 'mom' && d.financePeriod) {
+      momByFinancePeriod.set(d.financePeriod, d);
+    }
+  }
+
   // 2. /accounting/index.html (Dashboard — SSR default year KPIs, filter options & summary table)
-  {
+  const buildDashboardPage = (): number => {
     const route = 'accounting/index.html';
     const prefix = computePrefixForRoute(route);
     const yearsDesc = [...new Set(entries.map((r) => r.year).filter(Boolean))].sort((a, b) => b - a);
@@ -201,7 +221,7 @@ export function buildAccountingPages(
     <div class="kpi" data-tone="income"><div class="label">조합 수입</div><div id="kpi-inc" class="value">${fmtWon(defaultSum.inc)}원</div><div class="sub">조합비·찬조·기타수입</div></div>
     <div class="kpi" data-tone="expense"><div class="label">사업 지출</div><div id="kpi-exp" class="value">${fmtWon(defaultSum.exp)}원</div><div class="sub">지부 교부금 제외 순사업비</div></div>
     <div class="kpi" data-tone="grant"><div class="label">지부 교부·지원</div><div id="kpi-tr" class="value">${fmtWon(defaultSum.trOut)}원</div><div id="kpi-tr-sub" class="sub">환수·회수 ${fmtWon(defaultSum.trIn)}원</div></div>
-    <div class="kpi" data-tone="balance"><div class="label">기말 잔액</div><div id="kpi-end" class="value">${fmtWon(defaultEndBal)}원</div><div id="kpi-end-sub" class="sub">이월 조정 ${defaultSum.adj >= 0 ? '+' : ''}${fmtWon(defaultSum.adj)} · ${defaultSnap.records.length}건</div></div>
+    <div class="kpi" data-tone="balance"><div class="label">기말 잔액</div><div id="kpi-end" class="value">${fmtWon(defaultEndBal)}원</div><div id="kpi-end-sub" class="sub">이월 조정 ${fmtSigned(defaultSum.adj)} · ${defaultSnap.records.length}건</div></div>
   </div>
 
   <section class="section-band" aria-labelledby="sec-charts">
@@ -316,6 +336,10 @@ export function buildAccountingPages(
         baseUrl,
         assets,
         styles: ['accounting-charts'],
+        extraHeadHtml: [
+          `<link rel="preload" as="script" href="${escapeAttr(assetHref(prefix, 'vendor/chart.umd.min.js', assets))}">`,
+          `<link rel="preload" as="script" href="${escapeAttr(hashedSiteHref('data/public_ledger.js', 'accounting/data/public_ledger.js', assets))}">`,
+        ].join('\n  '),
         subnavHtml: renderAccountingSubnav('', 'dashboard'),
         bodyHtml,
         extraScriptsHtml: [
@@ -326,13 +350,80 @@ export function buildAccountingPages(
         ].join('\n'),
       }),
     );
-    pages += 1;
-  }
+    return 1;
+  };
 
-  // 3. /accounting/ledger.html (Ledger Explorer + bidirectional document badges)
-  {
+  // 3. /accounting/ledger.html (Ledger Explorer — SSR default year first 30 rows + bidirectional doc badges)
+  const buildLedgerPage = (): number => {
     const route = 'accounting/ledger.html';
     const prefix = computePrefixForRoute(route);
+    const LEDGER_PAGE_SIZE = 30;
+    const reversedRecs = [...ledger.records].reverse();
+    const yearsDesc = [...new Set(reversedRecs.map((r) => r.year).filter(Boolean))].sort((a, b) => b - a);
+    const gubuns = [...new Set(reversedRecs.map((r) => r.gubun).filter(Boolean))];
+    const gwans = [...new Set(reversedRecs.map((r) => r.gwan).filter(Boolean))];
+    const currentYearStr = String(new Date().getFullYear());
+    const defaultYearStr = yearsDesc.map(String).includes(currentYearStr)
+      ? currentYearStr
+      : (yearsDesc.length > 0 ? String(yearsDesc[0]) : '전체');
+    const allYearLabel = yearsDesc.length > 0 ? `전체 기간 (${yearsDesc[yearsDesc.length - 1]}~${yearsDesc[0]})` : '전체 기간';
+
+    const ssrFiltered = reversedRecs.filter(
+      (r) => defaultYearStr === '전체' || String(r.year) === defaultYearStr,
+    );
+    const ssrTotal = ssrFiltered.length;
+    const ssrTotalPages = Math.max(1, Math.ceil(ssrTotal / LEDGER_PAGE_SIZE));
+    const ssrSumIn = ssrFiltered.reduce((a, r) => a + Number(r.inc || 0), 0);
+    const ssrSumOut = ssrFiltered.reduce((a, r) => a + Number(r.exp || 0), 0);
+    const ssrSlice = ssrFiltered.slice(0, LEDGER_PAGE_SIZE);
+
+    const yearOptsHtml = [
+      ...yearsDesc.map((y) => `<option value="${y}"${String(y) === defaultYearStr ? ' selected' : ''}>${y}년</option>`),
+      `<option value="전체"${defaultYearStr === '전체' ? ' selected' : ''}>${escapeHtml(allYearLabel)}</option>`,
+    ].join('');
+    const gubunOptsHtml = [
+      '<option value="전체">전체 구분</option>',
+      ...gubuns.map((g) => `<option value="${escapeAttr(g)}">${escapeHtml(PUBLIC_GUBUN_LABELS[g] ?? g)}</option>`),
+    ].join('');
+    const gwanOptsHtml = [
+      '<option value="전체">전체 대분류</option>',
+      ...gwans.map((g) => `<option value="${escapeAttr(g)}">${escapeHtml(g)}</option>`),
+    ].join('');
+
+    const ssrRowsHtml = ssrSlice
+      .map((r) => {
+        const inc = Number(r.inc || 0);
+        const exp = Number(r.exp || 0);
+        const rowCls = r.gubun === '이월차액' ? ' class="muted"' : '';
+        const etCls = r.exp_type ? 'ctr' : 'ctr empty-cell';
+        const inCls = inc ? 'num num-inc' : 'num empty-cell';
+        const outCls = exp ? 'num num-exp' : 'num empty-cell';
+        const noteCls = r.note ? '' : 'empty-cell';
+        const links = linksByTx.get(r.tx_id) ?? [];
+        const linkBadges = links.length
+          ? `<div class="tx-doc-badges">${links
+              .map((lk) => {
+                const label = lk.docTitle || lk.docId;
+                const hint = lk.relationNote ? `${label} — ${lk.relationNote}` : label;
+                return `<a class="tx-doc-badge" href="../${escapeAttr(lk.route)}" title="${escapeAttr(hint)}">${escapeHtml(label)}</a>`;
+              })
+              .join('')}</div>`
+          : '';
+        return `<tr${rowCls} data-tx="${escapeAttr(r.tx_id)}">
+        <th scope="row">${escapeHtml(r.date)} · ${escapeHtml(r.mok)}</th>
+        <td class="ctr" data-label="거래번호">${escapeHtml(r.tx_id)}</td>
+        <td class="ctr" data-label="단위">${escapeHtml(r.unit)}</td>
+        <td class="ctr" data-label="구분">${escapeHtml(PUBLIC_GUBUN_LABELS[r.gubun] ?? r.gubun)}</td>
+        <td class="coa-cell" data-label="분류(대·중·세부)"><span class="coa-path"><span class="coa-gwan">${escapeHtml(r.gwan)} <span class="coa-sep">&gt;</span></span> <span class="coa-hang">${escapeHtml(r.hang)} <span class="coa-sep">&gt;</span></span> <b class="coa-mok">${escapeHtml(r.mok)}</b></span></td>
+        <td class="${etCls}" data-label="지출방식">${escapeHtml(r.exp_type || '')}</td>
+        <td class="ctr" data-label="대상·귀속">${escapeHtml(r.target)}${r.attr_ym ? ` (${escapeHtml(r.attr_ym)})` : ''}</td>
+        <td class="${inCls}" data-label="수입금액">${inc ? `+${fmtWon(inc)}` : ''}</td>
+        <td class="${outCls}" data-label="지출금액">${exp ? `-${fmtWon(exp)}` : ''}</td>
+        <td class="${noteCls}" data-label="내용(적요)">${escapeHtml(r.note || '')}${linkBadges}</td>
+      </tr>`;
+      })
+      .join('\n');
+
     const bodyHtml = `
   <header class="page-masthead">
     <div>
@@ -347,15 +438,15 @@ export function buildAccountingPages(
   <div class="toolbar" role="region" aria-label="원장 검색 필터">
     <div class="filter-field">
       <label for="l-year">연도</label>
-      <select id="l-year"><option value="전체">전체 기간</option></select>
+      <select id="l-year">${yearOptsHtml}</select>
     </div>
     <div class="filter-field">
       <label for="l-gubun">구분</label>
-      <select id="l-gubun"><option value="전체">전체 구분</option></select>
+      <select id="l-gubun">${gubunOptsHtml}</select>
     </div>
     <div class="filter-field">
       <label for="l-gwan">대분류</label>
-      <select id="l-gwan"><option value="전체">전체 대분류</option></select>
+      <select id="l-gwan">${gwanOptsHtml}</select>
     </div>
     <div class="filter-field">
       <label for="l-query">검색어 (내용·세부활동·거래번호)</label>
@@ -364,20 +455,20 @@ export function buildAccountingPages(
     <button id="btn-ledger-reset" type="button" class="btn secondary">초기화</button>
   </div>
 
-  <p id="ledger-stats" class="stats-line" aria-live="polite"></p>
+  <p id="ledger-stats" class="stats-line" aria-live="polite"><span>검색 결과 ${ssrTotal}건</span><span>입금합계 ${fmtWon(ssrSumIn)}원 · 출금합계 ${fmtWon(ssrSumOut)}원</span></p>
 
   <div tabindex="0" role="region" aria-label="거래 내역 목록" class="table-wrapper">
     <table>
       <caption class="visually-hidden">공개 원장 거래 내역 목록</caption>
       <thead><tr><th scope="col">일자 · 세부활동</th><th scope="col">거래번호</th><th scope="col">단위</th><th scope="col">구분</th><th scope="col">분류(대·중·세부)</th><th scope="col">지출방식</th><th scope="col">대상·귀속</th><th scope="col">수입금액</th><th scope="col">지출금액</th><th scope="col">내용(적요)</th></tr></thead>
-      <tbody id="ledger-tbody"></tbody>
+      <tbody id="ledger-tbody" data-ssr-year="${escapeAttr(defaultYearStr)}">${ssrRowsHtml}</tbody>
     </table>
   </div>
 
   <div class="pager-bar">
-    <button id="btn-prev" type="button" class="btn secondary small">이전</button>
-    <span id="page-info" class="pager-info">1 / 1</span>
-    <button id="btn-next" type="button" class="btn secondary small">다음</button>
+    <button id="btn-prev" type="button" class="btn secondary small" disabled>이전</button>
+    <span id="page-info" class="pager-info">1 / ${ssrTotalPages} 페이지</span>
+    <button id="btn-next" type="button" class="btn secondary small"${ssrTotalPages <= 1 ? ' disabled' : ''}>다음</button>
   </div>`;
 
     writeOutFile(
@@ -391,6 +482,7 @@ export function buildAccountingPages(
         prefix,
         baseUrl,
         assets,
+        extraHeadHtml: `<link rel="preload" as="script" href="${escapeAttr(hashedSiteHref('data/public_ledger.js', 'accounting/data/public_ledger.js', assets))}">`,
         subnavHtml: renderAccountingSubnav('', 'ledger'),
         bodyHtml,
         extraScriptsHtml: [
@@ -400,11 +492,11 @@ export function buildAccountingPages(
         ].join('\n'),
       }),
     );
-    pages += 1;
-  }
+    return 1;
+  };
 
   // 4. /accounting/coa.html (COA & Standardized Official Unit Names)
-  {
+  const buildCoaPage = (): number => {
     const route = 'accounting/coa.html';
     const prefix = computePrefixForRoute(route);
     const mapGroupsMeta = [
@@ -523,7 +615,7 @@ export function buildAccountingPages(
       })
       .join('\n');
 
-    const mapJson = JSON.stringify(mapData).replace(/</g, '\\u003c');
+    const mapJson = serializeJsonForScript(mapData);
     const bodyHtml = `
   <header class="page-masthead">
     <div>
@@ -600,27 +692,12 @@ export function buildAccountingPages(
         ].join('\n'),
       }),
     );
-    pages += 1;
-  }
-
-  // Helper for public gubun display label
-  const gubunDisp: Record<string, string> = {
-    '내부이전(전출)': '지부 교부·지원(전출)',
-    '내부이전(전입)': '지부 회수·환수(전입)',
-    '이월차액': '이월 잔액 조정',
+    return 1;
   };
 
-  // Map financePeriod -> public MoM document for report-to-MoM cross-linking
-  const momByFinancePeriod = new Map<string, DocumentRecordV3>();
-  for (const d of graph.listedDocuments) {
-    if (d.category === 'mom' && d.financePeriod) {
-      momByFinancePeriod.set(d.financePeriod, d);
-    }
-  }
-
   // 5. /accounting/reports/monthly/<YYYY-MM>.html
-  const months = [...new Set(entries.map((r) => r.ym).filter(Boolean))].sort();
-  const years = [...new Set(entries.map((r) => r.year).filter(Boolean))].sort((a, b) => a - b);
+  const buildMonthlyReportPages = (): number => {
+    let monthlyPages = 0;
 
   for (let idx = 0; idx < months.length; idx += 1) {
     const ym = months[idx]!;
@@ -637,49 +714,17 @@ export function buildAccountingPages(
     const endBal = snap.closingBalance;
     const recentYms = months.slice(Math.max(0, idx - 2), idx + 1);
 
-    const recentRows = buildMonthlyBalanceSeries(entries, recentYms)
-      .map((pt) => {
-        const ms = pt.summary;
-        const cls = pt.key === ym ? ' class="subtot"' : '';
-        return `<tr${cls}><th scope="row">${escapeHtml(pt.key)}</th>
-          <td class="num" data-label="기초잔액">${fmtWon(pt.openingBalance)}</td>
-          <td class="num" data-label="조합 수입">${fmtWon(ms.inc)}</td>
-          <td class="num" data-label="사업 지출">${fmtWon(ms.exp)}</td>
-          <td class="num" data-label="지부 교부·정산">${fmtWon(ms.trNet)}</td>
-          <td class="num" data-label="이월 조정">${fmtWon(ms.adj)}</td>
-          <td class="num" data-label="기말잔액">${fmtWon(pt.closingBalance)}</td></tr>`;
-      })
-      .join('\n');
+    const recentRows = renderRecentMonthlyRows(
+      buildMonthlyBalanceSeries(entries, recentYms),
+      ym,
+      'public',
+    );
 
-    const txRows = curr
-      .map((r) => {
-        const cls = r.gubun === '이월차액' ? ' class="muted"' : '';
-        const etCls = r.expType ? 'ctr' : 'ctr empty-cell';
-        const ivCls = r.inc ? 'num num-inc' : 'num empty-cell';
-        const evCls = r.exp ? 'num num-exp' : 'num empty-cell';
-        const noteCls = r.note ? '' : 'empty-cell';
-        const txLinks = linksByTx.get(r.txId) ?? [];
-        const badges =
-          txLinks.length > 0
-            ? `<div class="tx-doc-badges">${txLinks
-                .map(
-                  (lk) =>
-                    `<a class="tx-doc-badge" href="${escapeAttr(`${prefix}${lk.route}`)}">${escapeHtml(lk.docTitle)}</a>`,
-                )
-                .join('')}</div>`
-            : '';
-        return `<tr${cls}><th scope="row">${escapeHtml(r.date)} · ${escapeHtml(r.mok)}</th>
-          <td class="ctr" data-label="거래번호"><a href="${escapeAttr(`../../ledger.html?tx=${encodeURIComponent(r.txId)}`)}">${escapeHtml(r.txId)}</a></td>
-          <td class="ctr" data-label="단위">${escapeHtml(r.unitName)}</td>
-          <td class="ctr" data-label="구분">${escapeHtml(gubunDisp[r.gubun] ?? r.gubun)}</td>
-          <td class="coa-cell" data-label="분류(대·중·세부)"><span class="coa-path"><span class="coa-gwan">${escapeHtml(r.gwan)} <span class="coa-sep">&gt;</span></span> <span class="coa-hang">${escapeHtml(r.hang)} <span class="coa-sep">&gt;</span></span> <b class="coa-mok">${escapeHtml(r.mok)}</b></span></td>
-          <td class="${etCls}" data-label="지출방식">${escapeHtml(r.expType)}</td>
-          <td class="${ivCls}" data-label="수입">${r.inc ? `+${fmtWon(r.inc)}` : ''}</td>
-          <td class="${evCls}" data-label="지출">${r.exp ? `-${fmtWon(r.exp)}` : ''}</td>
-          <td class="num" data-label="단위잔액">${fmtWon(r.unitBal)}</td>
-          <td class="${noteCls}" data-label="내용">${escapeHtml(r.note)}${badges}</td></tr>`;
-      })
-      .join('\n');
+    const txRows = renderMonthlyTransactionRows(curr, {
+      audience: 'public',
+      linksByTx,
+      prefix,
+    });
 
     const prevYm = idx > 0 ? months[idx - 1] : undefined;
     const nextYm = idx + 1 < months.length ? months[idx + 1] : undefined;
@@ -716,13 +761,16 @@ export function buildAccountingPages(
   ${navBar}
   ${momBanner}
 
-  <div class="kpi-strip" role="region" aria-label="당월 재정 요약">
-    <div class="kpi"><div class="label">기초 잔액</div><div class="value">${fmtWon(priorBal + cs.op)}원</div></div>
-    <div class="kpi" data-tone="income"><div class="label">조합 수입</div><div class="value">${fmtWon(cs.inc)}원</div></div>
-    <div class="kpi" data-tone="expense"><div class="label">사업 지출</div><div class="value">${fmtWon(cs.exp)}원</div></div>
-    <div class="kpi" data-tone="grant"><div class="label">지부 교부·지원</div><div class="value">${fmtWon(cs.trOut)}원</div></div>
-    <div class="kpi" data-tone="balance"><div class="label">기말 잔액</div><div class="value">${fmtWon(endBal)}원</div></div>
-  </div>
+  ${renderReportKpiStrip(
+    [
+      { label: '기초 잔액', value: `${fmtWon(priorBal + cs.op)}원` },
+      { label: '조합 수입', value: `${fmtWon(cs.inc)}원`, tone: 'income' },
+      { label: '사업 지출', value: `${fmtWon(cs.exp)}원`, tone: 'expense' },
+      { label: '지부 교부·지원', value: `${fmtWon(cs.trOut)}원`, tone: 'grant' },
+      { label: '기말 잔액', value: `${fmtWon(endBal)}원`, tone: 'balance' },
+    ],
+    { variant: 'portal', ariaLabel: '당월 재정 요약' },
+  )}
 
   <section class="section-band" aria-labelledby="sec-r">
     <div class="section-head">
@@ -773,10 +821,14 @@ export function buildAccountingPages(
         bodyHtml,
       }),
     );
-    pages += 1;
+    monthlyPages += 1;
   }
+    return monthlyPages;
+  };
 
   // 6. /accounting/reports/annual/<YYYY>.html (using inline SVG charts)
+  const buildAnnualReportPages = (): number => {
+    let annualPages = 0;
   for (let idx = 0; idx < years.length; idx += 1) {
     const targetYear = years[idx]!;
     const route = `accounting/reports/annual/${targetYear}.html`;
@@ -875,14 +927,13 @@ export function buildAccountingPages(
     const waffleGridItems = gwanItems.slice(0, 100);
     const waffleCounts = allocateWaffleCells(waffleGridItems.map((it) => it.value));
     const waffleCellsHtml = waffleGridItems
-      .flatMap((it, i) => {
-        const titleAttr = `${it.label}: ${fmtWon(it.value)}원 (${it.pct.toFixed(1)}%)`;
-        return Array.from(
+      .flatMap((it, i) =>
+        Array.from(
           { length: waffleCounts[i] ?? 0 },
           () =>
-            `<div class="waffle-cell" data-idx="${i}" data-label="${escapeAttr(it.label)}" data-val="${fmtWon(it.value)}원 (${it.pct.toFixed(1)}%)" data-color="${escapeAttr(it.color)}" style="--cell-color:${escapeAttr(it.color)}" title="${escapeAttr(titleAttr)}" aria-hidden="true"></div>`,
-        );
-      })
+            `<div class="waffle-cell" data-idx="${i}" style="--cell-color:${escapeAttr(it.color)}" aria-hidden="true"></div>`,
+        ),
+      )
       .join('');
     const waffleLegendHtml = gwanItems
       .map((it, i) => {
@@ -964,18 +1015,13 @@ export function buildAccountingPages(
     const monthlyReadout = `<span class="readout-key">${targetYear}년 총괄</span><span class="readout-items" data-count="3"><span class="readout-item" style="--swatch-color:var(--chart-income, #39793c)"><span class="readout-label">수입</span><b class="readout-val">${fmtWon(cs.inc)}원</b></span><span class="readout-item" style="--swatch-color:var(--chart-expense, #b3392b)"><span class="readout-label">지출</span><b class="readout-val">${fmtWon(cs.exp)}원</b></span><span class="readout-item" style="--swatch-color:var(--chart-cobalt, #516db2)"><span class="readout-label">기말잔액</span><b class="readout-val">${fmtWon(endBal)}원</b></span></span>`;
 
     const annualSummaryRows = summarizeAnnualCoa(yRecs, prevRecs, coaCfg.accounts, cs);
-    const coaRows = annualSummaryRows.map((row) => {
-      const catDisp = row.category === '내부이전' ? '지부 교부·정산' : row.category;
-      return `<tr><th scope="row">${escapeHtml(row.mok)}</th>
-        <td class="ctr" data-label="구분">${escapeHtml(catDisp)}</td>
-        <td data-label="대분류">${escapeHtml(row.gwan)}</td>
-        <td data-label="중분류">${escapeHtml(row.hang)}</td>
-        <td class="ctr" data-label="건수">${row.count}</td>
-        <td class="num" data-label="${prevYear}년">${ps ? fmtWon(row.prevAmount) : '-'}</td>
-        <td class="num" data-label="${targetYear}년"><b>${fmtWon(row.currentAmount)}</b></td>
-        <td class="num" data-label="증감">${ps ? `${row.diffAmount >= 0 ? '+' : ''}${fmtWon(row.diffAmount)}` : '-'}</td>
-        <td class="num" data-label="비중">${row.pctText}</td></tr>`;
-    });
+    const coaRowsHtml = renderAnnualCoaRows(
+      annualSummaryRows,
+      prevYear,
+      targetYear,
+      Boolean(ps),
+      'public',
+    );
 
     const prevY = idx > 0 ? years[idx - 1] : undefined;
     const nextY = idx + 1 < years.length ? years[idx + 1] : undefined;
@@ -1017,13 +1063,16 @@ export function buildAccountingPages(
   ${navBar}
   ${branchBanner}
 
-  <div class="kpi-strip" role="region" aria-label="${targetYear}년 재정 요약">
-    <div class="kpi"><div class="label">기초 잔액</div><div class="value">${fmtWon(opBal)}원</div></div>
-    <div class="kpi" data-tone="income"><div class="label">조합 수입</div><div class="value">${fmtWon(cs.inc)}원</div></div>
-    <div class="kpi" data-tone="expense"><div class="label">사업 지출</div><div class="value">${fmtWon(cs.exp)}원</div></div>
-    <div class="kpi" data-tone="grant"><div class="label">지부 교부·지원</div><div class="value">${fmtWon(cs.trOut)}원</div></div>
-    <div class="kpi" data-tone="balance"><div class="label">기말 잔액</div><div class="value">${fmtWon(endBal)}원</div></div>
-  </div>
+  ${renderReportKpiStrip(
+    [
+      { label: '기초 잔액', value: `${fmtWon(opBal)}원` },
+      { label: '조합 수입', value: `${fmtWon(cs.inc)}원`, tone: 'income' },
+      { label: '사업 지출', value: `${fmtWon(cs.exp)}원`, tone: 'expense' },
+      { label: '지부 교부·지원', value: `${fmtWon(cs.trOut)}원`, tone: 'grant' },
+      { label: '기말 잔액', value: `${fmtWon(endBal)}원`, tone: 'balance' },
+    ],
+    { variant: 'portal', ariaLabel: `${targetYear}년 재정 요약` },
+  )}
 
   <section class="section-band" aria-labelledby="sec-annual-charts">
     <div class="section-head">
@@ -1101,9 +1150,9 @@ export function buildAccountingPages(
         <caption class="visually-hidden">${targetYear}년 활동별 연간 결산표</caption>
         <thead><tr><th scope="col">세부활동</th><th scope="col">구분</th><th scope="col">대분류</th><th scope="col">중분류</th><th scope="col">건수</th><th scope="col">${prevYear}년</th><th scope="col">${targetYear}년</th><th scope="col">증감</th><th scope="col">비중</th></tr></thead>
         <tbody>
-          ${coaRows.join('\n')}
-          <tr class="subtot"><th scope="row">조합 수입 합계</th><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="num" data-label="${prevYear}년">${ps ? fmtWon(ps.inc) : '-'}</td><td class="num" data-label="${targetYear}년">${fmtWon(cs.inc)}</td><td class="num" data-label="증감">${ps ? `${cs.inc - ps.inc >= 0 ? '+' : ''}${fmtWon(cs.inc - ps.inc)}` : '-'}</td><td class="num" data-label="비중">100.0%</td></tr>
-          <tr class="subtot"><th scope="row">사업 지출 합계</th><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="num" data-label="${prevYear}년">${ps ? fmtWon(ps.exp) : '-'}</td><td class="num" data-label="${targetYear}년">${fmtWon(cs.exp)}</td><td class="num" data-label="증감">${ps ? `${cs.exp - ps.exp >= 0 ? '+' : ''}${fmtWon(cs.exp - ps.exp)}` : '-'}</td><td class="num" data-label="비중">100.0%</td></tr>
+          ${coaRowsHtml}
+          <tr class="subtot"><th scope="row">조합 수입 합계</th><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="num" data-label="${prevYear}년">${ps ? fmtWon(ps.inc) : '-'}</td><td class="num" data-label="${targetYear}년">${fmtWon(cs.inc)}</td><td class="num" data-label="증감">${ps ? fmtSigned(cs.inc - ps.inc) : '-'}</td><td class="num" data-label="비중">100.0%</td></tr>
+          <tr class="subtot"><th scope="row">사업 지출 합계</th><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="empty-cell"></td><td class="num" data-label="${prevYear}년">${ps ? fmtWon(ps.exp) : '-'}</td><td class="num" data-label="${targetYear}년">${fmtWon(cs.exp)}</td><td class="num" data-label="증감">${ps ? fmtSigned(cs.exp - ps.exp) : '-'}</td><td class="num" data-label="비중">100.0%</td></tr>
         </tbody>
       </table>
     </div>
@@ -1132,11 +1181,13 @@ export function buildAccountingPages(
         extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'accounting-widgets.js', assets))}" defer></script>`,
       }),
     );
-    pages += 1;
+    annualPages += 1;
   }
+    return annualPages;
+  };
 
   // 7. /accounting/reports/index.html
-  {
+  const buildReportsArchivePage = (): number => {
     const route = 'accounting/reports/index.html';
     const prefix = computePrefixForRoute(route);
     const sortedYears = [...years].sort((a, b) => b - a);
@@ -1327,14 +1378,21 @@ export function buildAccountingPages(
         prefix,
         baseUrl,
         assets,
-        styles: ['accounting-charts'],
+        styles: ['accounting-reports'],
         subnavHtml: renderAccountingSubnav('../', 'reports'),
         bodyHtml,
         extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'accounting-widgets.js', assets))}" defer></script>`,
       }),
     );
-    pages += 1;
-  }
+    return 1;
+  };
+
+  pages += buildDashboardPage();
+  pages += buildLedgerPage();
+  pages += buildCoaPage();
+  pages += buildMonthlyReportPages();
+  pages += buildAnnualReportPages();
+  pages += buildReportsArchivePage();
 
   // 8. /accounting/reports/branch/<UNIT>.html (Historical Branch Annual Settlements)
   const branchResult = buildBranchSettlementPages(

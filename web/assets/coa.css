@@ -279,8 +279,7 @@
     list-style: none;
   }
 
-  .coa-rail > li,
-  .coa-kids.is-rail > li {
+  .coa-rail > li {
     position: relative;
     padding-inline-start: var(--coa-rail-pad);
     padding-block-start: 0.5rem;

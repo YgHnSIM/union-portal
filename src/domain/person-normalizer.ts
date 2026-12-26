@@ -30,7 +30,7 @@ export const DEFAULT_STRIP_TOKENS: StripTokensConfig = {
   ],
 };
 
-export const NON_PERSON_WORDS = new Set([
+const NON_PERSON_WORDS = new Set([
   '부모님',
   '어머님',
   '아버님',
@@ -62,7 +62,7 @@ function uniqueSortedByLengthDesc(values: string[]): string[] {
   return [...seen].sort((a, b) => b.length - a.length || a.localeCompare(b, 'ko'));
 }
 
-export function stripTokensFromBundle(
+function stripTokensFromBundle(
   bundle?: Partial<DirectoryBundle> | null,
 ): { honorifics: string[]; modifiers: string[]; titles: string[] } {
   const cfg = bundle?.stripTokens;

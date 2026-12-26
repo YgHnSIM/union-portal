@@ -4,7 +4,6 @@ import { parseOrganSeatType } from '../domain/organ-governance.js';
 import {
   assertValidRoleDisclosure,
   parseRoleScope,
-  VALID_ROLE_SCOPES,
 } from '../domain/privacy.js';
 import type {
   AliasMatchMode,
@@ -27,11 +26,9 @@ import type {
 import type { BlobStorage } from '../storage/blob-storage.js';
 import type { UnionRepositories } from '../storage/repositories.js';
 
-export { parseRoleScope, VALID_ROLE_SCOPES };
-
 const VALID_DOC_TYPES = new Set<MemberDocType>(['가입서', '탈퇴서', '기타']);
 
-export function nextSeqId(values: string[], prefix: string): string {
+function nextSeqId(values: string[], prefix: string): string {
   let maxNum = 0;
   for (const val of values) {
     if (val.startsWith(prefix)) {
@@ -45,7 +42,7 @@ export function nextSeqId(values: string[], prefix: string): string {
   return `${prefix}${String(maxNum + 1).padStart(4, '0')}`;
 }
 
-export function normalizeWithdrawCategory(raw: string): WithdrawReasonCategory {
+function normalizeWithdrawCategory(raw: string): WithdrawReasonCategory {
   const s = (raw || '기타').trim();
   const aliases: Record<string, WithdrawReasonCategory> = {
     정년: '정년퇴직',
@@ -67,7 +64,7 @@ export function normalizeWithdrawCategory(raw: string): WithdrawReasonCategory {
   return resolved;
 }
 
-export function resolveUnitCode(rawUnit: string, units: Unit[]): string {
+function resolveUnitCode(rawUnit: string, units: Unit[]): string {
   const key = rawUnit.trim();
   const hit = units.find(
     (u) =>

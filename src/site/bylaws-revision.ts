@@ -24,24 +24,8 @@ import {
   renderDocumentToolsWidget,
   renderPageShell,
   renderUnionSubnav,
+  serializeJsonForScript,
 } from './shell.js';
-
-export type {
-  BylawsArticleDeliberation,
-  BylawsArticleMeetingLog,
-  BylawsDeliberationStatus,
-  BylawsRevisionAddenda,
-  BylawsRevisionArticle,
-  BylawsRevisionAttachment,
-  BylawsRevisionChangeType,
-  BylawsRevisionChapter,
-  BylawsRevisionDocument,
-  BylawsRevisionMeta,
-  BylawsRevisionPreamble,
-  BylawsRevisionSection,
-  BylawsTargetWave,
-  BylawsTftPriority,
-};
 
 const CHANGE_ORDER: BylawsRevisionChangeType[] = [
   'substantive',
@@ -549,13 +533,7 @@ function renderDeliberationStudioHtml(
 export const BYLAWS_REVISION_DATA_ROUTE = 'union/bylaws-revision-data.js';
 
 export function buildBylawsRevisionDataJs(doc: BylawsRevisionDocument): string {
-  const safeJson = JSON.stringify(doc)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-    .replace(/\u2028/g, '\\u2028')
-    .replace(/\u2029/g, '\\u2029');
-  return `window.__UNION_BYLAWS_REVISION_DATA__=${safeJson};\n`;
+  return `window.__UNION_BYLAWS_REVISION_DATA__=${serializeJsonForScript(doc)};\n`;
 }
 
 export function buildBylawsRevisionDiffHtml(
@@ -1032,7 +1010,6 @@ export function buildBylawsRevisionFullHtml(
     assets,
     robots: 'noindex,follow',
     styles: ['bylaws', 'bylaws-review', 'document-tools'],
-    fonts: ['serif'],
     subnavHtml: renderUnionSubnav('', null),
     bodyHtml,
     extraScriptsHtml: [

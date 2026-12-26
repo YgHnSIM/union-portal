@@ -693,244 +693,6 @@
   word-break: keep-all;
 }
 
-/* 6. 3장 — 차별 철폐 Before/After 비교 매트릭스 */
-.compare-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1.25rem;
-}
-
-.compare-card {
-  background-color: var(--color-sheet);
-  border: var(--rule-hair) solid var(--color-rule);
-  border-block-start: 3px solid var(--color-accent);
-  padding: 1.35rem;
-  display: grid;
-  grid-template-rows: auto auto 1fr;
-  gap: 1rem;
-  min-inline-size: 0;
-}
-
-.compare-card h3 {
-  font-size: calc(var(--text-heading) * var(--heading-scale));
-  font-weight: 800;
-  line-height: 1.32;
-  color: var(--color-ink);
-}
-
-.compare-shift {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  gap: 0.65rem;
-  align-items: center;
-  padding: 0.85rem 1rem;
-  background-color: var(--color-well);
-  border: var(--rule-hair) solid var(--color-rule);
-}
-
-.compare-before,
-.compare-after {
-  min-inline-size: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
-.compare-label {
-  font-size: calc(0.8125rem * var(--font-scale));
-  font-weight: 700;
-  color: var(--color-muted);
-}
-
-.compare-before strong {
-  font-size: calc(var(--text-sm) * var(--font-scale));
-  font-weight: 700;
-  color: var(--color-muted);
-  word-break: keep-all;
-}
-
-.compare-after strong {
-  font-size: calc(var(--text-body) * var(--font-scale));
-  font-weight: 800;
-  color: var(--color-income);
-  word-break: keep-all;
-}
-
-.compare-arrow {
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
-  color: var(--color-accent);
-  flex-shrink: 0;
-}
-
-.point-progression {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.4rem;
-  margin-block-start: 0.25rem;
-}
-
-.point-step {
-  padding: 0.55rem 0.65rem;
-  background-color: var(--color-well);
-  border-block-end: 3px solid var(--color-rule-ui);
-  font-variant-numeric: tabular-nums lining-nums;
-}
-
-.point-step.is-mid {
-  border-block-end-color: var(--color-accent);
-}
-
-.point-step.is-final {
-  background-color: var(--color-accent-soft);
-  border-block-end-color: var(--color-income);
-}
-
-.point-step span {
-  display: block;
-  font-size: calc(0.8125rem * var(--font-scale));
-  color: var(--color-muted);
-}
-
-.point-step strong {
-  display: block;
-  font-size: calc(var(--text-sm) * var(--font-scale));
-  font-weight: 800;
-  color: var(--color-ink);
-}
-
-.compare-details {
-  margin: 0;
-  display: grid;
-  gap: 0.75rem;
-}
-
-.compare-details-row {
-  padding-block-start: 0.75rem;
-  border-block-start: var(--rule-hair) solid var(--color-rule);
-}
-
-.compare-details dt {
-  font-size: calc(0.8125rem * var(--font-scale));
-  font-weight: 800;
-  color: var(--color-accent);
-  margin-block-end: 0.25rem;
-}
-
-.compare-details dd {
-  margin: 0;
-  font-size: calc(var(--text-sm) * var(--font-scale));
-  line-height: 1.66;
-  color: var(--color-ink-2);
-  word-break: keep-all;
-}
-
-/* 7. 4장 — 임금·통상임금 선언 리스트 */
-.wage-manifesto {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  border-block-start: var(--rule-hair) solid var(--color-rule);
-}
-
-.wage-item {
-  display: grid;
-  grid-template-columns: minmax(180px, 0.34fr) minmax(0, 0.66fr);
-  gap: 0.6rem 1.5rem;
-  align-items: baseline;
-  padding: 1.25rem 1.35rem;
-  background-color: var(--color-sheet);
-  border-block-end: var(--rule-hair) solid var(--color-rule);
-  border-inline-end: var(--rule-hair) solid var(--color-rule);
-  border-inline-start: 4px solid var(--color-rule-strong);
-}
-
-.wage-item.is-ongoing {
-  border-inline-start-color: var(--color-expense);
-  background-color: var(--color-expense-soft);
-}
-
-.wage-item h3 {
-  font-size: calc(1.06rem * var(--heading-scale));
-  font-weight: 800;
-  color: var(--color-ink);
-  word-break: keep-all;
-}
-
-.wage-item.is-ongoing h3 {
-  color: var(--color-expense);
-}
-
-.wage-item p {
-  font-size: calc(var(--text-body) * var(--font-scale));
-  line-height: 1.72;
-  color: var(--color-ink-2);
-  max-inline-size: none;
-  word-break: keep-all;
-}
-
-.wage-item.is-ongoing p {
-  color: var(--color-ink);
-  font-weight: 600;
-}
-
-/* 8. 5장 — 현장 환경·안전 2x2 개방형 헤어라인 그리드 */
-.safety-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
-  background-color: var(--color-rule);
-  border: var(--rule-hair) solid var(--color-rule);
-}
-
-.safety-item {
-  background-color: var(--color-sheet);
-  padding: 1.45rem 1.35rem;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 1rem;
-  align-items: start;
-  min-inline-size: 0;
-}
-
-.safety-icon {
-  inline-size: 2.65rem;
-  block-size: 2.65rem;
-  display: grid;
-  place-items: center;
-  background-color: var(--color-accent-soft);
-  color: var(--color-accent-soft-ink);
-  border: var(--rule-hair) solid var(--color-rule);
-}
-
-.safety-icon svg {
-  inline-size: 1.45rem;
-  block-size: 1.45rem;
-}
-
-.safety-copy h3 {
-  font-size: calc(1.06rem * var(--heading-scale));
-  font-weight: 800;
-  line-height: 1.32;
-  color: var(--color-ink);
-  margin-block-end: 0.45rem;
-  word-break: keep-all;
-}
-
-.safety-meta {
-  font-size: calc(0.8125rem * var(--font-scale));
-  font-weight: 700;
-  color: var(--color-accent);
-  margin-block-end: 0.35rem;
-}
-
-.safety-copy p {
-  font-size: calc(var(--text-sm) * var(--font-scale));
-  line-height: 1.68;
-  color: var(--color-ink-2);
-  word-break: keep-all;
-}
-
 /* 9. 피날레 선언 밴드 + 인라인 공유 + 신뢰 허브 */
 .history-finale {
   --finale-bg: #0b051a;
@@ -1155,15 +917,6 @@
 }
 
 /* 반응형 브레이크포인트 & 컨테이너 쿼리 */
-@media (min-width: 960px) {
-  @supports (grid-template-rows: subgrid) {
-    .compare-card {
-      grid-row: span 3;
-      grid-template-rows: subgrid;
-    }
-  }
-}
-
 @container history-stats (inline-size < 780px) {
   .history-impact-band {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1219,35 +972,19 @@
     border-block-end: var(--rule-hair) solid var(--color-rule);
   }
 
-  .compare-grid,
-  .safety-grid,
   .trust-hub-grid {
     grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 680px) {
-  .roadmap-outcome,
-  .wage-item {
+  .roadmap-outcome {
     grid-template-columns: 1fr;
   }
 
   .timeline-row {
     grid-template-columns: 1fr;
     gap: 0.25rem;
-  }
-
-  .compare-shift {
-    grid-template-columns: 1fr;
-    gap: 0.5rem;
-  }
-
-  .compare-arrow {
-    transform: rotate(90deg);
-  }
-
-  .point-progression {
-    grid-template-columns: 1fr;
   }
 }
 
@@ -1274,10 +1011,7 @@
   .strategy-card,
   .battle-card,
   .chapter-card,
-  .chapter-entry,
-  .compare-card,
-  .wage-item,
-  .safety-item {
+  .chapter-entry {
     background-color: #ffffff !important;
     color: #111111 !important;
     border-color: #333333 !important;
@@ -1293,9 +1027,6 @@
   .battle-card h3,
   .chapter-card h3,
   .chapter-entry-head h3,
-  .compare-card h3,
-  .wage-item h3,
-  .safety-copy h3,
   .history-prose strong {
     color: #111111 !important;
   }
@@ -1305,8 +1036,7 @@
   .roadmap-year,
   .timeline-date,
   .strategy-index,
-  .chapter-phase h4,
-  .battle-metric {
+  .chapter-phase h4 {
     color: #0f3899 !important;
   }
 
@@ -1333,10 +1063,7 @@
   .battle-card,
   .chapter-card,
   .chapter-phase,
-  .compare-card,
-  .timeline-row,
-  .wage-item,
-  .safety-item {
+  .timeline-row {
     break-inside: avoid;
   }
 }

@@ -1,9 +1,4 @@
-import {
-  DEFAULT_SYNC_MAX_SKEW_MS,
-  sha256Hex,
-  signTimestampedSyncPayload,
-  verifyTimestampedSyncSignature,
-} from './sync-auth.js';
+import { sha256Hex } from './sync-auth.js';
 import type {
   DirectoryBundle,
   OrganMembership,
@@ -14,7 +9,7 @@ import type {
   Unit,
 } from './types.js';
 
-export const ROLE_SCOPE_LABELS: Record<string, string> = {
+const ROLE_SCOPE_LABELS: Record<string, string> = {
   executive: '집행부',
   branch_head: '지부장',
   auditor: '감사',
@@ -62,7 +57,7 @@ export function isPortalEligibleRoleScope(roleScope: string | undefined): boolea
   );
 }
 
-export function isUnionGovernanceRole(
+function isUnionGovernanceRole(
   role: Pick<PersonRole, 'roleScope'>,
   personKind: PersonKind | string,
 ): boolean {
@@ -185,7 +180,7 @@ export const DEFAULT_STATUTORY_ORGANS = [
   },
 ];
 
-export const VALID_ORGAN_SEAT_TYPES = new Set<OrganSeatType>(['chair', 'voting', 'observer']);
+const VALID_ORGAN_SEAT_TYPES = new Set<OrganSeatType>(['chair', 'voting', 'observer']);
 
 export function parseOrganSeatType(raw: string | undefined, fallback: OrganSeatType = 'voting'): OrganSeatType {
   if (!raw?.trim()) return fallback;
@@ -230,7 +225,7 @@ export function summarizeOrganQuorum(
   return { votingCount, observerCount, quorumRequired };
 }
 
-export async function computeRosterSnapshotHash(seats: CommitteeSyncSeat[]): Promise<string> {
+async function computeRosterSnapshotHash(seats: CommitteeSyncSeat[]): Promise<string> {
   const canonical = JSON.stringify(
     seats.map((s) => ({
       memberId: s.memberId,
@@ -321,33 +316,4 @@ export async function buildOperatingCommitteeSyncPayload(params: {
     payload.initialPin = params.initialPin;
   }
   return payload;
-}
-
-export async function signCommitteeSyncPayload(
-  secret: string,
-  timestampMs: string,
-  rawBody: string,
-): Promise<string> {
-  if (!secret) {
-    throw new Error('ROSTER_SYNC_SECRET must not be empty');
-  }
-  return signTimestampedSyncPayload(secret, timestampMs, rawBody);
-}
-
-export async function verifyCommitteeSyncSignature(
-  secret: string,
-  timestampMs: string,
-  rawBody: string,
-  signatureHex: string,
-  nowMs: number = Date.now(),
-  maxSkewMs: number = DEFAULT_SYNC_MAX_SKEW_MS,
-): Promise<boolean> {
-  return verifyTimestampedSyncSignature(
-    secret,
-    timestampMs,
-    rawBody,
-    signatureHex,
-    nowMs,
-    maxSkewMs,
-  );
 }

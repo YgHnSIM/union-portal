@@ -1,39 +1,10 @@
-import MarkdownIt from 'markdown-it';
 import type Token from 'markdown-it/lib/token.mjs';
-import {
-  findMarkdownSyntaxResidues,
-  type MarkdownResidueIssue,
-} from './markdown-residues.js';
-
-export { findMarkdownSyntaxResidues, type MarkdownResidueIssue };
+import { createSafeMarkdownIt, inlineTokenText } from './markdown.js';
 
 export interface TocItem {
   id: string;
   text: string;
   level: number;
-}
-
-export function sanitizeLinkUrl(value: string): string {
-  const url = String(value || '').trim();
-  if (!url) return '#';
-  if (url.startsWith('//')) return '#';
-  if (/^(https?:|mailto:|tel:)/i.test(url)) return url;
-  if (
-    /^[./#?A-Za-z0-9_%~가-힣-]/.test(url) &&
-    !/^[a-z][a-z0-9+.-]*:/i.test(url)
-  ) {
-    return url;
-  }
-  return '#';
-}
-
-function inlineTokenText(token: Token | undefined): string {
-  if (!token) return '';
-  if (token.type === 'text' || token.type === 'code_inline') return token.content;
-  if (token.type === 'softbreak' || token.type === 'hardbreak') return ' ';
-  if (token.type === 'image') return token.content || '';
-  if (token.children) return token.children.map((c) => inlineTokenText(c)).join('');
-  return '';
 }
 
 function headingClass(level: number): [string, string] {
@@ -42,36 +13,8 @@ function headingClass(level: number): [string, string] {
   return ['h4', 'subsubsection-title'];
 }
 
-function createMarkdownRenderer(): MarkdownIt {
-  const md = new MarkdownIt({
-    html: false,
-    linkify: false,
-    typographer: false,
-  });
-
-  md.inline.ruler.before('escape', 'safe_br', (state, silent) => {
-    const match = state.src.slice(state.pos).match(/^<br\s*\/?>/i);
-    if (!match) return false;
-    if (!silent) state.push('hardbreak', 'br', 0);
-    state.pos += match[0].length;
-    return true;
-  });
-
-  const defaultLinkOpen =
-    md.renderer.rules.link_open ??
-    ((tokens, index, options, _env, self) => self.renderToken(tokens, index, options));
-
-  md.renderer.rules.link_open = (tokens, index, options, env, self) => {
-    const token = tokens[index]!;
-    const hrefIdx = token.attrIndex('href');
-    if (hrefIdx >= 0 && token.attrs?.[hrefIdx]) {
-      token.attrs[hrefIdx]![1] = sanitizeLinkUrl(token.attrs[hrefIdx]![1]);
-    }
-    token.attrJoin('class', 'content-link');
-    token.attrSet('target', '_blank');
-    token.attrSet('rel', 'noopener noreferrer');
-    return defaultLinkOpen(tokens, index, options, env, self);
-  };
+function createMarkdownRenderer() {
+  const md = createSafeMarkdownIt({ allowBr: true });
 
   md.renderer.rules.table_open = (tokens, index, options, _env, self) => {
     tokens[index]!.attrJoin('class', 'mom-table');

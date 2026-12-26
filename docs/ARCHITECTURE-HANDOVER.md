@@ -629,13 +629,12 @@ SQLite 정본 데이터베이스는 `src/storage/sqlite/schema.ts`에 Drizzle OR
 
 | 파일 경로 | 핵심 역할 | 주요 함수 · 클래스 | 수정이 필요한 경우 |
 | :--- | :--- | :--- | :--- |
-| `src/services/sync-config.ts` | `config/units.json`·`config/coa.json` → DB 마스터 설정 동기화 | `syncMasterConfig()`, `DEFAULT_OFFICIAL_UNIT_NAMES` | 조직단위나 계정과목 설정 파일을 DB에 반영할 때 |
+| `src/services/sync-config.ts` | `config/units.json`·`config/coa.json` → DB 마스터 설정 동기화 | `syncMasterConfig()` | 조직단위나 계정과목 설정 파일을 DB에 반영할 때 |
 | `src/services/member-service.ts` | 조합원 입·탈퇴·재가입·이동, 외부인, 임원 직책 거버넌스, 별칭, 문서-거래 연결·해제 | `MemberService` (`joinMember`, `rejoinMember`, `withdrawMember`, `transferMember`, `addExternal`, `appointRole`, `transferRole`, `endRole`, `setRoleDisclosure`, `addAlias`, `linkDocumentLedger`, `unlinkDocumentLedger`), `resolveUnitCode()`, `normalizeWithdrawCategory()` | 조합원/임원 처리 업무 규칙이나 허용 탈퇴 사유·직책 구분을 바꿀 때 |
 | `src/services/sync-ledger.ts` | `.xlsx`/`json` 원장 단방향 동기화 & 인물 매핑 | `parseLedgerFromXlsx()`, `parseLedgerFromJson()`, `buildUnitLookup()`, `computeLedgerPersonLinks()`, `syncLedgerFromFile()` | 엑셀 시트 이름(`통합원장`)이나 열 배치가 바뀔 때 |
 | `src/services/export-public.ts` | `data/public/` 비식별 투영 4종 + HMAC 해시 인덱스 추출 | `ensureLocalPrivacySalt()`, `exportPublicProjection()` | 공개 투영 JSON 구조나 집계 기준을 수정할 때 |
 | `src/services/export-markdown.ts` | 로컬 `directory/` 5종 명부 & `_raw/applications/*.md` 생성 | `exportDirectoryMarkdown()` | 로컬 명부 Markdown 서식·표 열을 바꿀 때 |
 | `src/services/audit-privacy.ts` | 읽기 전용 공개 투영(해시 최신성 포함) 및 `_source/` 원본(메타·규약 포함) 정밀 개인정보 감사 | `runPrivacyAudit()` | 감사 출력 형식이나 제외/허용 정책 수정 시 |
-| `src/services/import-legacy.ts` | 구 `accounting` + `workplace` 저장소 일회성 마이그레이션기 | `importLegacyData()` | 과거 저장소 구조 참고용 (초기 이관 완료 후 일상 사용 안 함) |
 
 ### 8.4 `src/site/`, `src/reports/`, `src/pdf/`, `src/cli/` — 빌드 · 출력 · 검증 · CLI
 
@@ -707,10 +706,9 @@ SQLite 정본 데이터베이스는 `src/storage/sqlite/schema.ts`에 Drizzle OR
 ### 9.2 `npm run union -- <서브커맨드>` 전체 목록 (`--db <경로>` 공통 지정 가능)
 
 ```powershell
-# 1. DB 마이그레이션 · 마스터 설정 동기화 · 초기 이관 · 원장 동기화
+# 1. DB 마이그레이션 · 마스터 설정 동기화 · 원장 동기화
 npm run union -- migrate
 npm run union -- sync-config
-npm run union -- import-legacy --accounting c:\Accounting --workplace c:\workplace
 npm run union -- sync-ledger --file "C:\경로\ledger.xlsx"   # 또는 .json
 
 # 2. 조합원 관리 (list / join / withdraw / rejoin / transfer)

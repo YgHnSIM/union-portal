@@ -347,19 +347,6 @@
   margin-bottom: 0;
 }
 
-.newsletter-sheet .closing-pill-badge {
-  display: inline-block;
-  max-width: 100%;
-  padding: 9px 20px;
-  background-color: #0d1b2a;
-  color: #fde047;
-  font-weight: 800;
-  font-size: 14.5px;
-  border-radius: 9999px;
-  word-break: keep-all;
-  line-height: 1.4;
-}
-
 /* 6. A3 인쇄(Print / PDF) 전용: 297mm × 420mm 단면 1장 실물 포스터 규격 */
 @media print {
   @page {
@@ -552,11 +539,5 @@
 
   .newsletter-sheet .closing-poster-text:last-child {
     margin-bottom: 0 !important;
-  }
-
-  .newsletter-sheet .closing-pill-badge {
-    font-size: 22px !important;
-    padding: 13px 46px !important;
-    letter-spacing: 0.5px !important;
   }
 }

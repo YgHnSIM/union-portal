@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { transformSync } from 'esbuild';
+import { writeOutFile } from './site-context.js';
 import type { DocCategory } from '../domain/types.js';
 import { CATEGORY_REGISTRY } from '../domain/content-graph.js';
 
@@ -13,25 +15,19 @@ export type UnionSection = 'org' | 'bylaws-guide' | 'bylaws';
 export type PortalStyleSlice =
   | 'home'
   | 'accounting-charts'
+  | 'accounting-reports'
   | 'coa'
   | 'branch-settlements'
   | 'document-tools'
   | 'archive'
+  | 'union'
   | 'bylaws'
   | 'bylaws-review'
   | 'history'
   | 'newsletter';
 
-export type PortalFontProfile = 'statement' | 'serif';
-
-export interface AssetManifest {
-  hashes: Map<string, string>;
-}
-
 const PRETENDARD_STYLESHEET_URL =
   'https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css';
-const IBM_PLEX_KR_STYLESHEET_URL =
-  'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap';
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => {
@@ -52,6 +48,21 @@ export function escapeHtml(value: unknown): string {
 
 export function escapeAttr(value: unknown): string {
   return escapeHtml(value);
+}
+
+export function serializeJsonForScript(data: unknown): string {
+  return JSON.stringify(data)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+export function formatIsoDate(iso: string | undefined, fallback = '-'): string {
+  const clean = (iso ?? '').trim();
+  if (!clean) return fallback;
+  return clean.replace(/-/g, '.');
 }
 
 export function fmtWon(n: number): string {
@@ -83,94 +94,32 @@ export function computePrefixForRoute(route: string): string {
 }
 
 /**
- * Zero-dependency, spec-safe CSS minifier (strips non-license comments and redundant
- * whitespace while preserving strings, url(), calc(), color-mix(), and @container expressions).
+ * CSS minifier powered by esbuild (preserves /*! license banners, calc(), color-mix(), and @container).
  */
 export function minifyCss(source: string): string {
-  let out = '';
-  let quote: '"' | "'" | null = null;
-  let parenDepth = 0;
-  let pendingSpace = false;
+  return transformSync(source, {
+    loader: 'css',
+    minify: true,
+    legalComments: 'inline',
+  }).code;
+}
 
-  const isPunctToStripBefore = (ch: string): boolean =>
-    ch === '{' || ch === '}' || ch === ';' || ch === ',';
-
-  for (let i = 0; i < source.length; i += 1) {
-    const ch = source[i]!;
-    const next = source[i + 1];
-
-    if (quote) {
-      out += ch;
-      if (ch === '\\' && next !== undefined) {
-        out += next;
-        i += 1;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-
-    // Strip /* ... */ comments (preserve /*! ... */ license banners)
-    if (ch === '/' && next === '*') {
-      const keep = source[i + 2] === '!';
-      const end = source.indexOf('*/', i + 2);
-      const stop = end === -1 ? source.length : end + 2;
-      if (keep) {
-        if (pendingSpace && out.length > 0) out += ' ';
-        out += source.slice(i, stop);
-      }
-      pendingSpace = false;
-      i = stop - 1;
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      if (pendingSpace && out.length > 0) {
-        const last = out[out.length - 1]!;
-        if (!isPunctToStripBefore(last) && last !== ':' && last !== '(') {
-          out += ' ';
-        }
-      }
-      pendingSpace = false;
-      quote = ch;
-      out += ch;
-      continue;
-    }
-
-    if (/\s/.test(ch)) {
-      pendingSpace = true;
-      continue;
-    }
-
-    if (ch === '(') parenDepth += 1;
-    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
-
-    // Drop trailing semicolon right before closing brace
-    if (ch === '}' && out.endsWith(';')) {
-      out = out.slice(0, -1);
-    }
-
-    if (pendingSpace && out.length > 0) {
-      const last = out[out.length - 1]!;
-      const stripAround =
-        parenDepth === 0 &&
-        (isPunctToStripBefore(last) ||
-          isPunctToStripBefore(ch) ||
-          (last === ':' && ch !== ':'));
-      if (!stripAround && last !== '(' && ch !== ')') {
-        out += ' ';
-      }
-    }
-    pendingSpace = false;
-    out += ch;
-  }
-
-  return out.trim() + '\n';
+/**
+ * First-party JS minifier powered by esbuild (preserves global property names such as UnionPortalCore).
+ */
+function minifyJs(source: string): string {
+  return transformSync(source, {
+    loader: 'js',
+    minify: true,
+    target: 'es2022',
+    legalComments: 'none',
+  }).code;
 }
 
 export function copyAndHashAssets(
   srcAssetsDir: string,
   destAssetsDir: string,
+  onEmitted?: (relFromSite: string) => void,
 ): AssetManifest {
   const hashes = new Map<string, string>();
   fs.mkdirSync(destAssetsDir, { recursive: true });
@@ -184,15 +133,25 @@ export function copyAndHashAssets(
         fs.mkdirSync(destPath, { recursive: true });
         walk(srcPath, relPosix);
       } else if (entry.isFile()) {
-        fs.mkdirSync(path.dirname(destPath), { recursive: true });
         let buf: Buffer;
         if (entry.name.endsWith('.css') && !entry.name.endsWith('.min.css')) {
-          const minified = minifyCss(fs.readFileSync(srcPath, 'utf8'));
-          buf = Buffer.from(minified, 'utf8');
+          buf = Buffer.from(minifyCss(fs.readFileSync(srcPath, 'utf8')), 'utf8');
+        } else if (entry.name.endsWith('.js') && !entry.name.endsWith('.min.js')) {
+          buf = Buffer.from(minifyJs(fs.readFileSync(srcPath, 'utf8')), 'utf8');
         } else {
           buf = fs.readFileSync(srcPath);
         }
-        fs.writeFileSync(destPath, buf);
+        let unchanged = false;
+        try {
+          unchanged = fs.readFileSync(destPath).equals(buf);
+        } catch {
+          unchanged = false;
+        }
+        if (!unchanged) {
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          fs.writeFileSync(destPath, buf);
+        }
+        if (onEmitted) onEmitted(`assets/${relPosix}`);
         const digest = createHash('sha256').update(buf).digest('hex').slice(0, 12);
         hashes.set(relPosix, digest);
       }
@@ -216,10 +175,8 @@ export function writeHashedSiteAsset(
   assets: AssetManifest,
 ): string {
   const normalized = relPosix.replace(/\\/g, '/').replace(/^\/+/, '');
-  const fullPath = path.join(outDir, ...normalized.split('/'));
-  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
   const buf = Buffer.from(content, 'utf8');
-  fs.writeFileSync(fullPath, buf);
+  writeOutFile(outDir, normalized, content);
   const digest = createHash('sha256').update(buf).digest('hex').slice(0, 12);
   assets.hashes.set(normalized, digest);
   return digest;
@@ -319,9 +276,16 @@ export function renderSharedHeadMeta(opts: SharedHeadMetaOptions): string {
   <link rel="icon" type="image/png" sizes="192x192" href="${escapeAttr(fav192)}">`;
 }
 
+export interface AssetManifest {
+  hashes: Map<string, string>;
+}
+
 export function renderPretendardFontTags(): string {
-  return `  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-  <link rel="stylesheet" href="${PRETENDARD_STYLESHEET_URL}">`;
+  return [
+    '  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>',
+    `  <link rel="preload" as="style" href="${PRETENDARD_STYLESHEET_URL}" onload="this.onload=null;this.rel='stylesheet'">`,
+    `  <noscript><link rel="stylesheet" href="${PRETENDARD_STYLESHEET_URL}"></noscript>`,
+  ].join('\n');
 }
 
 export interface RenderShellOptions {
@@ -339,7 +303,6 @@ export interface RenderShellOptions {
   keywords?: string[];
   jsonLd?: Record<string, unknown>;
   styles?: ReadonlyArray<PortalStyleSlice>;
-  fonts?: ReadonlyArray<PortalFontProfile>;
   extraHeadHtml?: string;
   subnavHtml?: string;
   bodyHtml: string;
@@ -410,21 +373,7 @@ export function renderPageShell(opts: RenderShellOptions): string {
     })
     .join('\n');
 
-  const fontSet = new Set(opts.fonts ?? []);
   const fontLines: string[] = [renderPretendardFontTags()];
-  if (fontSet.has('statement')) {
-    fontLines.push(
-      '  <link rel="preconnect" href="https://fonts.googleapis.com">',
-      '  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>',
-      `  <link rel="stylesheet" href="${IBM_PLEX_KR_STYLESHEET_URL}">`,
-    );
-  }
-  if (fontSet.has('serif')) {
-    fontLines.push(
-      '  <link rel="preconnect" href="https://hangeul.pstatic.net" crossorigin>',
-      `  <link rel="stylesheet" href="${escapeAttr(assetHref(prefix, 'font-maruburi.css', opts.assets))}">`,
-    );
-  }
 
   const styleLines: string[] = [
     `  <link rel="stylesheet" href="${escapeAttr(appCss)}">`,
@@ -439,7 +388,7 @@ export function renderPageShell(opts: RenderShellOptions): string {
   }
 
   const jsonLdScript = opts.jsonLd
-    ? `\n  <script type="application/ld+json">${JSON.stringify(opts.jsonLd).replace(/<\//g, '<\\/')}</script>`
+    ? `\n  <script type="application/ld+json">${serializeJsonForScript(opts.jsonLd)}</script>`
     : '';
   const extraHead = opts.extraHeadHtml ? `\n  ${opts.extraHeadHtml}` : '';
 
@@ -464,6 +413,7 @@ ${renderSharedHeadMeta({
   modifiedTime: opts.modifiedTime,
   keywords: opts.keywords,
 })}
+  <script type="speculationrules">{"prefetch":[{"where":{"and":[{"href_matches":"/*"},{"not":{"href_matches":"*.pdf"}}]},"eagerness":"moderate"}]}</script>
 ${fontLines.join('\n')}${jsonLdScript}
 ${styleLines.join('\n')}${extraHead}
 </head>

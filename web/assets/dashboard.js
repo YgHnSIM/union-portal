@@ -9,6 +9,9 @@
   let monthlyLabels = [];
   let lastMonthlyPan = null;
   let lastScope = { filtered: [], opBal: 0, sum: null };
+  let ssrHydrated = false;
+  let ensureTopMokChart = () => {};
+  let ensureDuesGrantChart = () => {};
 
   // Live view snapshots read by Chart.js tooltip/click callbacks so charts update in-place
   let monthlyView = { yms: [], incs: [], exps: [], bals: [], t: null };
@@ -158,7 +161,7 @@
     }
   }
 
-  function applyFilters() {
+  function applyFilters(opts) {
     const f = getFilters();
     const matchUnitFund = (r) => (f.unit === "전체" || r.unit === f.unit) && (f.fund === "전체" || r.fund === f.fund);
     const scoped = ALL_RECORDS.filter(matchUnitFund);
@@ -176,21 +179,30 @@
     const endBal = opBal + sum.net;
     lastScope = { filtered, opBal, sum };
 
-    document.getElementById("kpi-open").textContent = fmt(opBal) + "원";
-    document.getElementById("kpi-inc").textContent = fmt(sum.inc) + "원";
-    document.getElementById("kpi-exp").textContent = fmt(sum.exp) + "원";
-    document.getElementById("kpi-tr").textContent = fmt(sum.trOut) + "원";
-    document.getElementById("kpi-tr-sub").textContent = `환수·회수 ${fmt(sum.trIn)}원`;
-    document.getElementById("kpi-end").textContent = fmt(endBal) + "원";
-    document.getElementById("kpi-end-sub").textContent = `이월 조정 ${sum.adj >= 0 ? "+" : ""}${fmt(sum.adj)} · ${filtered.length}건`;
+    const skipSsrDom = Boolean(opts && opts.skipSsrDom);
+    if (!skipSsrDom) {
+      document.getElementById("kpi-open").textContent = fmt(opBal) + "원";
+      document.getElementById("kpi-inc").textContent = fmt(sum.inc) + "원";
+      document.getElementById("kpi-exp").textContent = fmt(sum.exp) + "원";
+      document.getElementById("kpi-tr").textContent = fmt(sum.trOut) + "원";
+      document.getElementById("kpi-tr-sub").textContent = `환수·회수 ${fmt(sum.trIn)}원`;
+      document.getElementById("kpi-end").textContent = fmt(endBal) + "원";
+      document.getElementById("kpi-end-sub").textContent = `이월 조정 ${sum.adj >= 0 ? "+" : ""}${fmt(sum.adj)} · ${filtered.length}건`;
+    }
 
     const theme = readChartTheme();
     renderMonthlyChart(filtered, opBal, theme);
     renderDrillChart(filtered, theme);
-    renderTopMokChart(filtered, theme);
+    if (charts.topMok || (opts && opts.forceAllCharts)) {
+      renderTopMokChart(filtered, theme);
+    }
     renderExpTypeChart(filtered, theme);
-    renderDuesGrantChart(filtered, theme);
-    renderSummaryTable(filtered, sum.exp || 1);
+    if (charts.duesGrant || (opts && opts.forceAllCharts)) {
+      renderDuesGrantChart(filtered, theme);
+    }
+    if (!skipSsrDom) {
+      renderSummaryTable(filtered, sum.exp || 1);
+    }
   }
 
   function updateThemeInPlace() {
@@ -1110,16 +1122,72 @@
       window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", updateThemeInPlace);
     }
 
+    const ssrDefaultYear = fYear.value;
+    const skipInitialSsrDom =
+      !ssrHydrated &&
+      Boolean(document.getElementById("summary-tbody")?.children.length) &&
+      fYear.value === defaultYear &&
+      fUnit.value === "전체" &&
+      fFund.value === "전체";
+    ssrHydrated = true;
+
+    ensureTopMokChart = () => {
+      if (!charts.topMok && lastScope.sum) {
+        renderTopMokChart(lastScope.filtered, readChartTheme());
+      }
+    };
+    ensureDuesGrantChart = () => {
+      if (!charts.duesGrant && lastScope.sum) {
+        renderDuesGrantChart(lastScope.filtered, readChartTheme());
+      }
+    };
+
+    const tabsWrap = document.getElementById("chart-deck-tabs");
+    if (tabsWrap) {
+      const tabButtons = [...tabsWrap.querySelectorAll(".chart-deck-tab")];
+      if (tabButtons[1]) tabButtons[1].addEventListener("click", ensureTopMokChart);
+      if (tabButtons[3]) tabButtons[3].addEventListener("click", ensureDuesGrantChart);
+    }
+
     initScrollFadeFallback();
     if (window.UnionAccountingWidgets && typeof window.UnionAccountingWidgets.initChartDeck === "function") {
       window.UnionAccountingWidgets.initChartDeck({
         track: document.getElementById("chart-deck-track"),
-        tabsWrap: document.getElementById("chart-deck-tabs"),
+        tabsWrap,
         statusEl: document.getElementById("chart-deck-status"),
       });
     }
     initMonthlyModeAndMinimap();
-    applyFilters();
+    applyFilters({ skipSsrDom: skipInitialSsrDom && ssrDefaultYear === defaultYear });
+
+    if (window.IntersectionObserver) {
+      const topMokCanvas = document.getElementById("chart-top-mok");
+      const duesCanvas = document.getElementById("chart-dues-grant");
+      const deckObs = new IntersectionObserver((obsEntries) => {
+        for (const entry of obsEntries) {
+          if (!entry.isIntersecting) continue;
+          if (entry.target === topMokCanvas) {
+            ensureTopMokChart();
+            deckObs.unobserve(topMokCanvas);
+          } else if (entry.target === duesCanvas) {
+            ensureDuesGrantChart();
+            deckObs.unobserve(duesCanvas);
+          }
+        }
+      }, { rootMargin: "120px" });
+      if (topMokCanvas) deckObs.observe(topMokCanvas);
+      if (duesCanvas) deckObs.observe(duesCanvas);
+    }
+
+    const scheduleIdleCharts = () => {
+      ensureTopMokChart();
+      ensureDuesGrantChart();
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(scheduleIdleCharts, { timeout: 1500 });
+    } else {
+      window.setTimeout(scheduleIdleCharts, 800);
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);

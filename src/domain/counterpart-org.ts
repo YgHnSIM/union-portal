@@ -22,13 +22,13 @@ export type CounterpartOrgTransitionType =
   | 'abolished'
   | 'created';
 
-export const VALID_COUNTERPART_ORG_STATUSES = new Set<CounterpartOrgRevisionStatus>([
+const VALID_COUNTERPART_ORG_STATUSES = new Set<CounterpartOrgRevisionStatus>([
   'draft',
   'active',
   'superseded',
 ]);
 
-export const VALID_COUNTERPART_ORG_NODE_KINDS = new Set<CounterpartOrgNodeKind>([
+const VALID_COUNTERPART_ORG_NODE_KINDS = new Set<CounterpartOrgNodeKind>([
   'board',
   'head',
   'auditor',
@@ -39,7 +39,7 @@ export const VALID_COUNTERPART_ORG_NODE_KINDS = new Set<CounterpartOrgNodeKind>(
   'field_office',
 ]);
 
-export const VALID_COUNTERPART_ORG_RECIPIENT_ROLES = new Set<CounterpartOrgRecipientRole>([
+const VALID_COUNTERPART_ORG_RECIPIENT_ROLES = new Set<CounterpartOrgRecipientRole>([
   'receiver',
   'dept',
   'none',
@@ -255,7 +255,7 @@ export interface CounterpartOrgRevisionDiff {
   }>;
 }
 
-export function sortCounterpartOrgUnits<T extends Pick<CounterpartOrgUnit, 'sortOrder' | 'unitKey'>>(
+function sortCounterpartOrgUnits<T extends Pick<CounterpartOrgUnit, 'sortOrder' | 'unitKey'>>(
   units: readonly T[],
 ): T[] {
   return [...units].sort(
@@ -920,7 +920,7 @@ function buildPols20260903Units(revisionId: string): CounterpartOrgUnit[] {
   ];
 }
 
-export const DEFAULT_POLS_20260903_UNITS: ReadonlyArray<CounterpartOrgSyncUnit> =
+const DEFAULT_POLS_20260903_UNITS: ReadonlyArray<CounterpartOrgSyncUnit> =
   buildPols20260903Units(POLS_20260903_META.revisionId).map(({ revisionId: _r, ...rest }) => rest);
 
 export const DEFAULT_POLS_20260903_CATALOG_FALLBACK: CounterpartOrgSyncPayload = {

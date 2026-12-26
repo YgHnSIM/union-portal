@@ -14,7 +14,16 @@ export interface SqliteConnection {
   close(): void;
 }
 
-export async function openSqliteConnection(dbPath: string): Promise<SqliteConnection> {
+export type SqliteJournalMode = 'WAL' | 'DELETE' | 'MEMORY';
+
+export interface SqliteConnectionOptions {
+  journalMode?: SqliteJournalMode;
+}
+
+export async function openSqliteConnection(
+  dbPath: string,
+  options?: SqliteConnectionOptions,
+): Promise<SqliteConnection> {
   const isMemory = dbPath === ':memory:';
   const absPath = isMemory ? ':memory:' : path.resolve(dbPath);
   if (!isMemory) {
@@ -25,7 +34,8 @@ export async function openSqliteConnection(dbPath: string): Promise<SqliteConnec
   });
   await client.execute('PRAGMA foreign_keys = ON;');
   if (!isMemory) {
-    await client.execute('PRAGMA journal_mode = WAL;');
+    const mode = options?.journalMode ?? 'WAL';
+    await client.execute(`PRAGMA journal_mode = ${mode};`);
     await client.execute('PRAGMA busy_timeout = 5000;');
   }
   const db = drizzle(client, { schema });

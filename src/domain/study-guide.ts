@@ -78,7 +78,7 @@ export const STUDY_PRESET_MODES: Record<StudyGuidePreset, readonly StudyGuideMod
   ],
 };
 
-export const ALLOWED_STUDY_DATA_LAYERS = new Set<string>([
+const ALLOWED_STUDY_DATA_LAYERS = new Set<string>([
   'briefing',
   'core',
   'basic',
@@ -88,7 +88,7 @@ export const ALLOWED_STUDY_DATA_LAYERS = new Set<string>([
   'summary-table',
 ]);
 
-export const RESERVED_STUDY_SHELL_IDS = new Set<string>([
+const RESERVED_STUDY_SHELL_IDS = new Set<string>([
   'part-glossary',
   'part-glossary-heading',
   'glossary-directory',
@@ -228,7 +228,7 @@ function extractParentHrefs(parentHtml: string): Set<string> {
   return hrefs;
 }
 
-export function compileStudyGuideSchemaValidator(
+function compileStudyGuideSchemaValidator(
   schema: Record<string, unknown>,
 ): JsonSchemaValidator<StudyGuideManifest> {
   return compileJsonSchema<StudyGuideManifest>(schema);

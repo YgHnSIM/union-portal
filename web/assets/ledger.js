@@ -48,10 +48,7 @@
       if (yr !== "전체" && String(r.year) !== yr) return false;
       if (gb !== "전체" && r.gubun !== gb) return false;
       if (gw !== "전체" && r.gwan !== gw) return false;
-      if (q) {
-        const hay = `${r.tx_id} ${r.date} ${r.gwan} ${r.hang} ${r.mok} ${r.exp_type} ${r.target} ${r.note}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
+      if (q && !r._search.includes(q)) return false;
       return true;
     });
     curPage = 1;
@@ -135,14 +132,20 @@
       const res = await fetch("data/public_ledger.json");
       payload = await res.json();
     }
-    ALL_RECORDS = [...(payload.records || [])].reverse().map((r) => ({
-      ...r,
-      exp_type: r.exp_type || "",
-      attr_ym: r.attr_ym || "",
-      inc: Number(r.inc || 0),
-      exp: Number(r.exp || 0),
-      note: r.note || "",
-    }));
+    ALL_RECORDS = [...(payload.records || [])].reverse().map((r) => {
+      const exp_type = r.exp_type || "";
+      const attr_ym = r.attr_ym || "";
+      const note = r.note || "";
+      return {
+        ...r,
+        exp_type,
+        attr_ym,
+        inc: Number(r.inc || 0),
+        exp: Number(r.exp || 0),
+        note,
+        _search: `${r.tx_id || ""} ${r.date || ""} ${r.gwan || ""} ${r.hang || ""} ${r.mok || ""} ${exp_type} ${r.target || ""} ${note}`.toLowerCase(),
+      };
+    });
     DOC_LINKS_BY_TX = new Map();
     if (Array.isArray(window.__PUBLIC_DOC_LINKS__)) {
       for (const lk of window.__PUBLIC_DOC_LINKS__) {
@@ -162,20 +165,35 @@
       : (years.length ? String(years[0]) : "전체");
 
     const lYear = document.getElementById("l-year");
-    lYear.innerHTML = "";
-    years.forEach((y) => lYear.add(new Option(`${y}년`, String(y))));
-    const allYearLabel = years.length ? `전체 기간 (${years[years.length - 1]}~${years[0]})` : "전체 기간";
-    lYear.add(new Option(allYearLabel, "전체"));
-
     const lGubun = document.getElementById("l-gubun");
-    gubuns.forEach((g) => lGubun.add(new Option(labelGubun(g), g)));
     const lGwan = document.getElementById("l-gwan");
-    gwans.forEach((g) => lGwan.add(new Option(g, g)));
     const lQuery = document.getElementById("l-query");
+    const tbody = document.getElementById("ledger-tbody");
+    const syncOptions = (sel, opts) => {
+      const curVals = [...sel.options].map((o) => o.value);
+      const nextVals = opts.map((o) => o.value);
+      if (curVals.length === nextVals.length && curVals.every((v, i) => v === nextVals[i])) return;
+      sel.innerHTML = "";
+      opts.forEach((o) => sel.add(new Option(o.label, o.value)));
+    };
+    const allYearLabel = years.length ? `전체 기간 (${years[years.length - 1]}~${years[0]})` : "전체 기간";
+    syncOptions(lYear, [
+      ...years.map((y) => ({ value: String(y), label: `${y}년` })),
+      { value: "전체", label: allYearLabel },
+    ]);
+    syncOptions(lGubun, [
+      { value: "전체", label: "전체 구분" },
+      ...gubuns.map((g) => ({ value: g, label: labelGubun(g) })),
+    ]);
+    syncOptions(lGwan, [
+      { value: "전체", label: "전체 대분류" },
+      ...gwans.map((g) => ({ value: g, label: g })),
+    ]);
 
     // Apply initial URL query parameters (deep-link from dashboard or archive docs) or default to current year
     const sp = new URLSearchParams(window.location.search);
     HIGHLIGHT_TX = sp.get("tx") || "";
+    const hasQueryParams = Boolean(sp.toString());
     if (sp.has("year") && [...lYear.options].some((o) => o.value === sp.get("year"))) {
       lYear.value = sp.get("year");
     } else if (HIGHLIGHT_TX) {
@@ -193,16 +211,31 @@
       lQuery.value = sp.get("q") || sp.get("mok") || HIGHLIGHT_TX;
     }
 
-    [lYear, lGubun, lGwan].forEach((el) => el.addEventListener("change", applyFilters));
+    let queryDebounce = 0;
+    [lYear, lGubun, lGwan].forEach((el) => el.addEventListener("change", () => {
+      if (queryDebounce) {
+        window.clearTimeout(queryDebounce);
+        queryDebounce = 0;
+      }
+      applyFilters();
+    }));
     lQuery.addEventListener("input", () => {
       if (HIGHLIGHT_TX && lQuery.value.trim() !== HIGHLIGHT_TX) {
         HIGHLIGHT_TX = "";
       }
-      applyFilters();
+      if (queryDebounce) window.clearTimeout(queryDebounce);
+      queryDebounce = window.setTimeout(() => {
+        queryDebounce = 0;
+        applyFilters();
+      }, 120);
     });
     const btnReset = document.getElementById("btn-ledger-reset");
     if (btnReset) {
       btnReset.addEventListener("click", () => {
+        if (queryDebounce) {
+          window.clearTimeout(queryDebounce);
+          queryDebounce = 0;
+        }
         HIGHLIGHT_TX = "";
         lYear.value = DEFAULT_YEAR;
         lGubun.value = "전체";
@@ -215,7 +248,12 @@
     document.getElementById("btn-next").addEventListener("click", () => { curPage++; renderPage(); });
     document.getElementById("btn-csv").addEventListener("click", downloadCsv);
 
-    applyFilters();
+    if (!hasQueryParams && tbody && tbody.dataset.ssrYear === DEFAULT_YEAR) {
+      FILTERED = ALL_RECORDS.filter((r) => DEFAULT_YEAR === "전체" || String(r.year) === DEFAULT_YEAR);
+      curPage = 1;
+    } else {
+      applyFilters();
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);

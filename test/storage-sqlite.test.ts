@@ -6,10 +6,12 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   buildOperatingCommitteeSyncPayload,
-  signCommitteeSyncPayload,
   summarizeOrganQuorum,
-  verifyCommitteeSyncSignature,
 } from '../src/domain/organ-governance.js';
+import {
+  signTimestampedSyncPayload,
+  verifyTimestampedSyncSignature,
+} from '../src/domain/sync-auth.js';
 import { parseRoleScope } from '../src/domain/privacy.js';
 import { MemberService } from '../src/services/member-service.js';
 import { syncOperatingCommitteeRoster } from '../src/services/sync-committee.js';
@@ -27,9 +29,8 @@ const MIGRATIONS_DIR = path.resolve(
 
 test('SQLite 마이그레이션, 물리 FK 강제, 조합원 생애주기, BlobStorage 경로탈출 차단을 검증한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-sqlite-'));
-  const dbPath = path.join(tmpDir, 'union.db');
   const rawDir = path.join(tmpDir, '_raw');
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(':memory:');
 
   try {
     const applied = await migrateSqlite(conn.client, MIGRATIONS_DIR);
@@ -208,12 +209,11 @@ test('SQLite 마이그레이션, 물리 FK 강제, 조합원 생애주기, BlobS
     assert.equal(closedFinal?.validTo, '2026-11');
   } finally {
     conn.close();
-    await fs.rm(tmpDir, {
-      recursive: true,
-      force: true,
-      maxRetries: 10,
-      retryDelay: 50,
-    });
+    await fs
+      .rm(tmpDir, { recursive: true, force: true })
+      .catch((err: NodeJS.ErrnoException) => {
+        if (err?.code !== 'EBUSY' && err?.code !== 'EPERM') throw err;
+      });
   }
 });
 
@@ -313,12 +313,12 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
     assert.equal(payload.seats.find((s) => s.memberId === 'M-9001')?.unitCode, 'BP');
     const rawBody = JSON.stringify(payload);
     const ts = '1700000000000';
-    const sig = await signCommitteeSyncPayload('sync-secret-test', ts, rawBody);
-    assert.equal(await verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000005000), true);
-    assert.equal(await verifyCommitteeSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000600000), false);
+    const sig = await signTimestampedSyncPayload('sync-secret-test', ts, rawBody);
+    assert.equal(await verifyTimestampedSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000005000), true);
+    assert.equal(await verifyTimestampedSyncSignature('sync-secret-test', ts, rawBody, sig, 1700000600000), false);
 
     // 5. LocalSqliteCommitteeRosterTarget Split-Ownership Upsert preserves existing PIN & soft-deactivates legacy row
-    const cConn = await openSqliteConnection(committeeDbPath);
+    const cConn = await openSqliteConnection(committeeDbPath, { journalMode: 'DELETE' });
     try {
       await cConn.client.executeMultiple(`
         CREATE TABLE committee_members (
@@ -354,6 +354,7 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
 
     const target = new LocalSqliteCommitteeRosterTarget({
       dbPath: committeeDbPath,
+      journalMode: 'DELETE',
     });
     const firstSync = await syncOperatingCommitteeRoster({
       repos,
@@ -364,7 +365,7 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
     assert.equal(firstSync.results[0]?.deactivated, 1);
 
     // Mutate M-9001 PIN hash and re-sync after role title change -> PIN must be preserved
-    const cConn2 = await openSqliteConnection(committeeDbPath);
+    const cConn2 = await openSqliteConnection(committeeDbPath, { journalMode: 'DELETE' });
     try {
       await cConn2.client.execute({
         sql: "UPDATE committee_members SET pin_hash = 'custom_pin_hash', pin_salt = 'custom_pin_salt' WHERE id = 'M-9001'",
@@ -384,7 +385,7 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
     assert.equal(secondSync.results[0]?.created, 0);
     assert.equal(secondSync.results[0]?.updated, 4);
 
-    const cConn3 = await openSqliteConnection(committeeDbPath);
+    const cConn3 = await openSqliteConnection(committeeDbPath, { journalMode: 'DELETE' });
     try {
       const m1 = await cConn3.client.execute(
         "SELECT pin_hash, pin_salt, is_admin, sync_source, failed_attempts, locked_until FROM committee_members WHERE id = 'M-9001'",
@@ -412,11 +413,10 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
     assert.equal(seatsAfterWithdraw[0]?.endReason, '탈퇴');
   } finally {
     conn.close();
-    await fs.rm(tmpDir, {
-      recursive: true,
-      force: true,
-      maxRetries: 10,
-      retryDelay: 50,
-    });
+    await fs
+      .rm(tmpDir, { recursive: true, force: true })
+      .catch((err: NodeJS.ErrnoException) => {
+        if (err?.code !== 'EBUSY' && err?.code !== 'EPERM') throw err;
+      });
   }
 });

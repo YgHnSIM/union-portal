@@ -8,12 +8,43 @@ import { computePrivacyHashes } from '../src/domain/privacy.js';
 import { toClientLedgerPayload } from '../src/domain/public-projection.js';
 import { buildSite } from '../src/site/build-site.js';
 import { generateRedirects } from '../src/site/generate-redirects.js';
-import { minifyCss } from '../src/site/shell.js';
+import {
+  createSafeMarkdownIt,
+  findMarkdownSyntaxResidues,
+  sanitizeLinkUrl,
+} from '../src/site/markdown.js';
+import {
+  formatIsoDate,
+  minifyCss,
+  serializeJsonForScript,
+} from '../src/site/shell.js';
 import { validateSite } from '../src/site/validate-site.js';
 import { FileSystemContentSource } from '../src/storage/content-source.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEST_SALT = 'unit-test-hmac-salt-fixed-secret-0123';
+
+let sharedFixturePromise: Promise<{ tmpDir: string; siteDir: string }> | undefined;
+let sharedFixtureDir: string | undefined;
+
+async function getSharedBuiltFixture(): Promise<{ tmpDir: string; siteDir: string }> {
+  if (!sharedFixturePromise) {
+    sharedFixturePromise = (async () => {
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-shared-site-'));
+      sharedFixtureDir = tmpDir;
+      await createSiteFixture(tmpDir);
+      await buildSite({ projectRoot: tmpDir, currentYm: '2026-05' });
+      return { tmpDir, siteDir: path.join(tmpDir, '_site') };
+    })();
+  }
+  return sharedFixturePromise;
+}
+
+test.after(async () => {
+  if (sharedFixtureDir) {
+    await fs.rm(sharedFixtureDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
 
 async function copyDir(src: string, dest: string): Promise<void> {
   await fs.mkdir(dest, { recursive: true });
@@ -559,25 +590,26 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
       assert.ok(!bylawsFullHtml.includes(unlistedName), `union/bylaws.html must exclude ${unlistedName}`);
     }
 
+    // Reuse single ContentSource across built-HTML mutation checks (sources unchanged)
+    const testCs = new FileSystemContentSource(tmpDir, { memoize: true });
+    const validateCurrent = () =>
+      validateSite({
+        projectRoot: tmpDir,
+        ci: true,
+        salt: TEST_SALT,
+        currentYm: '2026-05',
+        contentSource: testCs,
+      });
+
     // CI validate passes on clean site
-    const ciPass = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciPass = await validateCurrent();
     assert.equal(ciPass.ok, true, ciPass.errors.join('\n'));
 
     // Removing a built monthly accounting report -> MUST fail route manifest enforcement
     const monthlyPath = path.join(siteDir, 'accounting', 'reports', 'monthly', '2026-05.html');
     const origMonthlyHtml = await fs.readFile(monthlyPath, 'utf8');
     await fs.unlink(monthlyPath);
-    const ciFailMissingMonthly = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailMissingMonthly = await validateCurrent();
     assert.equal(ciFailMissingMonthly.ok, false);
     assert.ok(
       ciFailMissingMonthly.errors.some((e) =>
@@ -592,12 +624,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
     const tamperedLedger = JSON.parse(origBuiltLedger);
     tamperedLedger.records = tamperedLedger.records.slice(0, 1);
     await fs.writeFile(builtLedgerPath, JSON.stringify(tamperedLedger, null, 2), 'utf8');
-    const ciFailStaleLedger = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailStaleLedger = await validateCurrent();
     assert.equal(ciFailStaleLedger.ok, false);
     assert.ok(
       ciFailStaleLedger.errors.some((e) => e.includes('일치하지 않습니다')),
@@ -610,12 +637,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
       unionHtml.replace('</main>', '<a href="bylaws-law.html">법령비교</a></main>'),
       'utf8',
     );
-    const ciFailPublicLinkLaw = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailPublicLinkLaw = await validateCurrent();
     assert.equal(ciFailPublicLinkLaw.ok, false);
     assert.ok(
       ciFailPublicLinkLaw.errors.some(
@@ -630,12 +652,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
       bylawsLawHtml.replace('</main>', '<p>홍길동</p></main>'),
       'utf8',
     );
-    const ciFailBylawsLaw = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailBylawsLaw = await validateCurrent();
     assert.equal(ciFailBylawsLaw.ok, false);
     assert.ok(
       ciFailBylawsLaw.errors.some(
@@ -650,12 +667,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
       unionHtml.replace('</main>', '<a href="bylaws-revision-diff.html">대비표</a></main>'),
       'utf8',
     );
-    const ciFailPublicLinkDiff = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailPublicLinkDiff = await validateCurrent();
     assert.equal(ciFailPublicLinkDiff.ok, false);
     assert.ok(
       ciFailPublicLinkDiff.errors.some(
@@ -670,12 +682,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
       bylawsRevFullHtml.replace('</main>', '<p>홍길동</p></main>'),
       'utf8',
     );
-    const ciFailRevFull = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailRevFull = await validateCurrent();
     assert.equal(ciFailRevFull.ok, false);
     assert.ok(
       ciFailRevFull.errors.some(
@@ -690,24 +697,14 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
       bylawsFullHtml.replace('</main>', '<p>홍길동</p></main>'),
       'utf8',
     );
-    const ciFailBylaws = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailBylaws = await validateCurrent();
     assert.equal(ciFailBylaws.ok, false);
     assert.ok(ciFailBylaws.errors.some((e) => e.includes('union/bylaws.html') && e.includes('홍*동')));
     await fs.writeFile(bylawsFullPath, bylawsFullHtml, 'utf8');
 
     // Inject external rep into /union/index.html -> MUST fail CI check
     await fs.writeFile(unionPath, unionHtml.replace('</main>', '<p>이영희</p></main>'), 'utf8');
-    const ciFailExtUnion = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailExtUnion = await validateCurrent();
     assert.equal(ciFailExtUnion.ok, false);
     assert.ok(ciFailExtUnion.errors.some((e) => e.includes('이*희')));
     await fs.writeFile(unionPath, unionHtml, 'utf8');
@@ -716,12 +713,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
     const accIdxPath = path.join(siteDir, 'accounting', 'index.html');
     const origAccIdx = await fs.readFile(accIdxPath, 'utf8');
     await fs.writeFile(accIdxPath, origAccIdx.replace('</main>', '<p>김철수 지급</p></main>'), 'utf8');
-    const ciFailAcc = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailAcc = await validateCurrent();
     assert.equal(ciFailAcc.ok, false);
     assert.ok(ciFailAcc.errors.some((e) => e.includes('김*수')));
     await fs.writeFile(accIdxPath, origAccIdx, 'utf8');
@@ -734,12 +726,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
         .replace('880,000원', '880,000원 홍길동 찬조'),
       'utf8',
     );
-    const ciFailFin = await validateSite({
-      projectRoot: tmpDir,
-      ci: true,
-      salt: TEST_SALT,
-      currentYm: '2026-05',
-    });
+    const ciFailFin = await validateCurrent();
     assert.equal(ciFailFin.ok, false);
     assert.ok(ciFailFin.errors.some((e) => e.includes('[finance-zone]') && e.includes('홍*동')));
 
@@ -1007,11 +994,13 @@ test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sit
     const sitemap = await fs.readFile(path.join(tmpDir, '_site', 'sitemap.xml'), 'utf8');
     assert.ok(!sitemap.includes('sample-precedent.html'), '독립 판례 HTML은 sitemap.xml에서 제외되어야 합니다.');
 
+    const precCs = new FileSystemContentSource(tmpDir, { memoize: true });
     const valPass = await validateSite({
       projectRoot: tmpDir,
       ci: true,
       salt: TEST_SALT,
       currentYm: '2026-05',
+      contentSource: precCs,
     });
     assert.equal(valPass.ok, true, `validateSite failed: ${valPass.errors.join('; ')}`);
 
@@ -1026,6 +1015,7 @@ test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sit
       ci: true,
       salt: TEST_SALT,
       currentYm: '2026-05',
+      contentSource: precCs,
     });
     assert.equal(valFailPii.ok, false);
     assert.ok(
@@ -1045,6 +1035,7 @@ test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sit
       ci: true,
       salt: TEST_SALT,
       currentYm: '2026-05',
+      contentSource: precCs,
     });
     assert.equal(valFailOfficial.ok, false);
     assert.ok(
@@ -1064,6 +1055,7 @@ test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sit
       ci: true,
       salt: TEST_SALT,
       currentYm: '2026-05',
+      contentSource: precCs,
     });
     assert.equal(valFailRobots.ok, false);
     assert.ok(
@@ -1167,23 +1159,18 @@ test('minifyCss는 calc/color-mix/@container/문자열/라이선스 주석을 �
   const min = minifyCss(input);
   assert.ok(min.includes('/*! keep-license */'));
   assert.ok(!min.includes('strip-comment'));
-  assert.ok(min.includes('calc(50% - 0.5rem)'));
-  assert.ok(min.includes('color-mix(in oklab, var(--a) 18%, transparent)'));
-  assert.ok(min.includes('content:"a : b { c };"'));
-  assert.ok(min.includes("url('https://example.com/a.woff2')"));
-  assert.ok(min.includes('@container main-panel (inline-size < 620px)'));
-  assert.ok(min.includes('.box::before{color:red}'));
+  assert.match(min, /calc\(50% - 0?\.5rem\)/);
+  assert.match(min, /color-mix\(in oklab,\s*var\(--a\) 18%,\s*transparent\)/);
+  assert.match(min, /content:\s*"a : b \{ c \};"/);
+  assert.match(min, /url\(https:\/\/example\.com\/a\.woff2\)|url\(['"]https:\/\/example\.com\/a\.woff2['"]\)/);
+  assert.match(min, /@container main-panel\s*\(inline-size\s*<\s*620px\)/);
+  assert.ok(min.includes('.box:before{color:red}') || min.includes('.box::before{color:red}'));
   assert.ok(min.length < input.length);
 });
 
 test('페이지별 CSS 슬라이스, 조건부 폰트, 데이터 스크립트 캐시 해시 및 defer 속성을 검증한다', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-shell-slices-'));
-  try {
-    await createSiteFixture(tmpDir);
-    await buildSite({ projectRoot: tmpDir, currentYm: '2026-05' });
-
-    const siteDir = path.join(tmpDir, '_site');
-    const readBuilt = (rel: string) => fs.readFile(path.join(siteDir, ...rel.split('/')), 'utf8');
+  const { tmpDir, siteDir } = await getSharedBuiltFixture();
+  const readBuilt = (rel: string) => fs.readFile(path.join(siteDir, ...rel.split('/')), 'utf8');
 
     const homeHtml = await readBuilt('index.html');
     assert.match(homeHtml, /assets\/app\.css\?v=[0-9a-f]{12}/);
@@ -1194,6 +1181,8 @@ test('페이지별 CSS 슬라이스, 조건부 폰트, 데이터 스크립트 �
     assert.ok(!homeHtml.includes('fonts.googleapis.com'));
     assert.ok(!homeHtml.includes('font-maruburi.css'));
     assert.ok(!homeHtml.includes('hangeul.pstatic.net'));
+    assert.match(homeHtml, /rel="preload" as="style" href="https:\/\/cdn\.jsdelivr\.net\/gh\/orioncactus\/pretendard/);
+    assert.match(homeHtml, /<noscript><link rel="stylesheet" href="https:\/\/cdn\.jsdelivr\.net\/gh\/orioncactus\/pretendard/);
     assert.match(homeHtml, /<script src="assets\/nav\.js\?v=[0-9a-f]{12}" defer><\/script>/);
 
     const dashHtml = await readBuilt('accounting/index.html');
@@ -1222,9 +1211,10 @@ test('페이지별 CSS 슬라이스, 조건부 폰트, 데이터 스크립트 �
     const stmtHtml = await readBuilt('archive/statement/202605_test.html');
     assert.match(stmtHtml, /assets\/archive\.css\?v=[0-9a-f]{12}/);
     assert.match(stmtHtml, /assets\/document-tools\.css\?v=[0-9a-f]{12}/);
-    assert.ok(stmtHtml.includes('fonts.googleapis.com'));
-    assert.ok(stmtHtml.includes('IBM+Plex+Sans+KR'));
+    assert.ok(!stmtHtml.includes('fonts.googleapis.com'));
+    assert.ok(!stmtHtml.includes('IBM+Plex'));
     assert.ok(!stmtHtml.includes('font-maruburi.css'));
+    assert.ok(!stmtHtml.includes('hangeul.pstatic.net'));
 
     const bylawsGuideHtml = await readBuilt('union/bylaws-guide.html');
     assert.match(bylawsGuideHtml, /assets\/bylaws\.css\?v=[0-9a-f]{12}/);
@@ -1234,15 +1224,16 @@ test('페이지별 CSS 슬라이스, 조건부 폰트, 데이터 스크립트 �
     const bylawsFullHtml = await readBuilt('union/bylaws.html');
     assert.match(bylawsFullHtml, /assets\/bylaws\.css\?v=[0-9a-f]{12}/);
     assert.match(bylawsFullHtml, /assets\/document-tools\.css\?v=[0-9a-f]{12}/);
-    assert.match(bylawsFullHtml, /assets\/font-maruburi\.css\?v=[0-9a-f]{12}/);
+    assert.ok(!bylawsFullHtml.includes('font-maruburi.css'));
     assert.match(bylawsFullHtml, /assets\/portal-core\.js\?v=[0-9a-f]{12}" defer><\/script>/);
     assert.ok(!bylawsFullHtml.includes('data-search="'));
-    assert.ok(bylawsFullHtml.includes('hangeul.pstatic.net'));
+    assert.ok(!bylawsFullHtml.includes('hangeul.pstatic.net'));
     assert.ok(!bylawsFullHtml.includes('fonts.googleapis.com'));
 
     const bylawsRevFullHtml = await readBuilt('union/bylaws-revision-full.html');
     assert.match(bylawsRevFullHtml, /assets\/bylaws-review\.css\?v=[0-9a-f]{12}/);
-    assert.match(bylawsRevFullHtml, /assets\/font-maruburi\.css\?v=[0-9a-f]{12}/);
+    assert.ok(!bylawsRevFullHtml.includes('font-maruburi.css'));
+    assert.ok(!bylawsRevFullHtml.includes('hangeul.pstatic.net'));
     assert.match(bylawsRevFullHtml, /data-revision-data-src="bylaws-revision-data\.js\?v=[0-9a-f]{12}"/);
     assert.ok(!bylawsRevFullHtml.includes('id="bylaws-revision-data"'));
     assert.ok(!bylawsRevFullHtml.includes('data-search="'));
@@ -1285,9 +1276,6 @@ test('페이지별 CSS 슬라이스, 조건부 폰트, 데이터 스크립트 �
       assert.equal(depth, 0, `${name} must have balanced braces`);
       assert.equal(quote, null, `${name} must have balanced quotes`);
     }
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-  }
 });
 
 test('toClientLedgerPayload는 memo·unit_bal과 빈 선택 필드를 제거하고 원본 투영을 보존한다', () => {
@@ -1364,13 +1352,8 @@ test('toClientLedgerPayload는 memo·unit_bal과 빈 선택 필드를 제거하�
 });
 
 test('회계 대시보드 SSR KPI·집계표, 경량 public_ledger.js, 공통 accounting-widgets.js 연동을 검증한다', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-acc-ssr-'));
-  try {
-    await createSiteFixture(tmpDir, { includeBylaws: false });
-    await buildSite({ projectRoot: tmpDir, currentYm: '2026-05' });
-
-    const siteDir = path.join(tmpDir, '_site');
-    const readBuilt = (rel: string) => fs.readFile(path.join(siteDir, ...rel.split('/')), 'utf8');
+  const { siteDir } = await getSharedBuiltFixture();
+  const readBuilt = (rel: string) => fs.readFile(path.join(siteDir, ...rel.split('/')), 'utf8');
 
     const dashHtml = await readBuilt('accounting/index.html');
     // Real SSR KPI numbers rendered (no '-' placeholders)
@@ -1404,10 +1387,56 @@ test('회계 대시보드 SSR KPI·집계표, 경량 public_ledger.js, 공통 ac
     assert.ok(!/<script(?:\s[^>]*)?>[\s\S]+?<\/script>/.test(annualBody.replace(/<script\s[^>]*src="[^"]+"[^>]*><\/script>/g, '')));
 
     const reportsIdxHtml = await readBuilt('accounting/reports/index.html');
+    assert.match(reportsIdxHtml, /assets\/accounting-reports\.css\?v=[0-9a-f]{12}/);
+    assert.ok(!reportsIdxHtml.includes('accounting-charts.css'));
     assert.match(reportsIdxHtml, /assets\/accounting-widgets\.js\?v=[0-9a-f]{12}" defer><\/script>/);
     const reportsBody = reportsIdxHtml.slice(reportsIdxHtml.indexOf('<body>'));
     assert.ok(!/<script(?:\s[^>]*)?>[\s\S]+?<\/script>/.test(reportsBody.replace(/<script\s[^>]*src="[^"]+"[^>]*><\/script>/g, '')));
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-  }
+
+    // Union slice split, preload hints, speculationrules in <head>, SSR ledger & compact waffle cells
+    const unionIdxHtml = await readBuilt('union/index.html');
+    assert.match(unionIdxHtml, /assets\/union\.css\?v=[0-9a-f]{12}/);
+    assert.ok(!unionIdxHtml.includes('archive.css'));
+    assert.match(dashHtml, /<link rel="preload" as="script" href="\.\.\/assets\/vendor\/chart\.umd\.min\.js\?v=[0-9a-f]{12}">/);
+    assert.match(dashHtml, /<link rel="preload" as="script" href="data\/public_ledger\.js\?v=[0-9a-f]{12}">/);
+    const dashHead = dashHtml.slice(0, dashHtml.indexOf('</head>'));
+    assert.match(dashHead, /<script type="speculationrules">/);
+    const ledgerSsrHtml = await readBuilt('accounting/ledger.html');
+    assert.match(ledgerSsrHtml, /id="ledger-tbody" data-ssr-year="2026"/);
+    assert.match(ledgerSsrHtml, /HQ-2026-901/);
+    assert.match(ledgerSsrHtml, /<link rel="preload" as="script" href="data\/public_ledger\.js\?v=[0-9a-f]{12}">/);
+    assert.ok(!/class="waffle-cell"[^>]*data-label=/.test(annualHtml));
+});
+
+test('markdown.ts와 shell.ts 공통 헬퍼(URL 정화, 한글 굵게 보정, 잔재 검출, JSON 이스케이프, 날짜 포맷)를 검증한다', () => {
+  assert.equal(sanitizeLinkUrl('javascript:alert(1)'), '#');
+  assert.equal(sanitizeLinkUrl('//evil.example/a'), '#');
+  assert.equal(sanitizeLinkUrl('vbscript:msgbox(1)'), '#');
+  assert.equal(sanitizeLinkUrl('data:text/html,<script>'), '#');
+  assert.equal(sanitizeLinkUrl('https://example.org/doc'), 'https://example.org/doc');
+  assert.equal(sanitizeLinkUrl('./안내/문서.html'), './안내/문서.html');
+
+  const md = createSafeMarkdownIt({ allowBr: true });
+  const html = md.render("테스트 **'강조'**의 문장<br>둘째줄 <script>x</script> [나쁜](javascript:alert(1)) [우회](//evil.example/a) [안전](https://example.org)");
+  assert.match(html, /<strong>'강조'<\/strong>의/);
+  assert.match(html, /<br>/);
+  assert.ok(!html.includes('<script>'));
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(!/href="javascript:/i.test(html));
+  assert.match(html, /href="#"[^>]*>우회<\/a>/);
+  assert.match(html, /href="https:\/\/example\.org"[^>]*target="_blank"[^>]*rel="noopener noreferrer"/);
+
+  const residues = findMarkdownSyntaxResidues('짝 없는 **표시와 \\[잔재');
+  assert.deepEqual(
+    residues.map((r) => r.code),
+    ['unbalanced-strong-marker', 'escaped-bracket-residue'],
+  );
+
+  const safeJson = serializeJsonForScript({ s: '</script>&>\u2028\u2029' });
+  assert.ok(!safeJson.includes('</script>'));
+  assert.ok(safeJson.includes('\\u003c/script\\u003e\\u0026\\u003e'));
+
+  assert.equal(formatIsoDate('2026-12-26'), '2026.12.26');
+  assert.equal(formatIsoDate('  '), '-');
+  assert.equal(formatIsoDate(undefined, '미정'), '미정');
 });

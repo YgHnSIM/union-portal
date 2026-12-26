@@ -9,7 +9,43 @@ import type {
 import type { PdfPaperSize } from '../pdf/generate-pdf.js';
 import type { CommitteeRosterTarget } from '../services/sync-committee.js';
 import type { CounterpartOrgSyncTarget } from '../services/sync-org-catalog.js';
-import { flagAll, flagOne, parseArgs, requireFlag } from './args.js';
+import { flagAll, flagOne, parseArgs, requireFlag, type ParsedArgs } from './args.js';
+
+function resolveCommitteeSyncTargets<T>(
+  parsed: ParsedArgs,
+  root: string,
+  builders: {
+    local: (opts: { dbPath: string; migrationsDir: string }) => T;
+    remote: (opts: { baseUrl: string; secret: string }) => T;
+  },
+): { dryRun: boolean; targets: T[] } {
+  const targetRaw = (flagOne(parsed, 'target') ?? 'local').toLowerCase();
+  if (!['local', 'remote', 'both'].includes(targetRaw)) {
+    throw new Error('--target 옵션은 local, remote, both 중 하나여야 합니다.');
+  }
+  const dryRun = parsed.flags.has('dry-run');
+  const targets: T[] = [];
+  if (!dryRun) {
+    const committeeDbPath =
+      flagOne(parsed, 'committee-db') ??
+      path.join(root, 'apps', 'committee', '.local', 'committee.db');
+    const committeeMigrationsDir = path.join(root, 'apps', 'committee', 'drizzle');
+    if (targetRaw === 'local' || targetRaw === 'both') {
+      targets.push(
+        builders.local({
+          dbPath: committeeDbPath,
+          migrationsDir: committeeMigrationsDir,
+        }),
+      );
+    }
+    if (targetRaw === 'remote' || targetRaw === 'both') {
+      const baseUrl = flagOne(parsed, 'url') ?? process.env.COMMITTEE_SYNC_URL ?? '';
+      const secret = process.env.ROSTER_SYNC_SECRET ?? '';
+      targets.push(builders.remote({ baseUrl, secret }));
+    }
+  }
+  return { dryRun, targets };
+}
 
 const ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -26,7 +62,6 @@ function printHelp(): void {
 사용법:
   union migrate
   union sync-config
-  union import-legacy --accounting <path> --workplace <path>
   union sync-ledger --file <ledger.xlsx|ledger.json>
   union member list [--unit <CODE>] [--status <status|all>] [--include-external]
   union member join --name <name> --unit <unit> [--birth YYMMDD] [--phone ...] [--doc ...]
@@ -72,6 +107,81 @@ async function main(): Promise<void> {
   }
 
   // DB-free site, PDF, CI validation, and redirect commands (lazy-loaded per command)
+  if (cmd === 'build-and-validate') {
+    const ci = parsed.flags.has('ci');
+    const outDir = flagOne(parsed, 'out');
+    const baseUrl = flagOne(parsed, 'base-url');
+    const [{ buildSite }, { validateSite }, { FileSystemContentSource }] =
+      await Promise.all([
+        import('../site/build-site.js'),
+        import('../site/validate-site.js'),
+        import('../storage/content-source.js'),
+      ]);
+    const contentSource = new FileSystemContentSource(ROOT, { memoize: true });
+    const buildRes = await buildSite({
+      projectRoot: ROOT,
+      outDir,
+      baseUrl,
+      contentSource,
+    });
+    console.log(
+      `정적 사이트 빌드 완료: pages=${buildRes.pagesWritten}, public=${buildRes.docsPublished}, unlisted=${buildRes.docsUnlisted}, skippedInternal=${buildRes.docsSkippedInternal}, monthly=${buildRes.monthlyReports}, annual=${buildRes.annualReports}`,
+    );
+    for (const w of buildRes.warnings) console.log('  경고:', w);
+
+    if (ci) {
+      const valRes = await validateSite({
+        projectRoot: ROOT,
+        siteDir: buildRes.outDir,
+        ci: true,
+        contentSource,
+      });
+      console.log(
+        `사이트 검증 (CI): ok=${valRes.ok}, html=${valRes.htmlFilesChecked}, links=${valRes.linksChecked}, ledger=${valRes.ledgerRecordsChecked}, errors=${valRes.errors.length}`,
+      );
+      if (valRes.errors.length > 0) {
+        for (const err of valRes.errors.slice(0, 20)) console.error(' -', err);
+        process.exitCode = 1;
+      }
+      return;
+    }
+
+    const dbPathLocal = flagOne(parsed, 'db') ?? DEFAULT_DB_PATH;
+    if (!fs.existsSync(dbPathLocal)) {
+      throw new Error(
+        `로컬 DB(${dbPathLocal})가 없습니다. CI 환경에서는 --ci 플래그를 사용하세요.`,
+      );
+    }
+    const [{ openSqliteConnection }, { migrateSqlite }, { SqliteUnionRepositories }] =
+      await Promise.all([
+        import('../storage/sqlite/client.js'),
+        import('../storage/sqlite/migrate.js'),
+        import('../storage/sqlite/repositories.js'),
+      ]);
+    const connLocal = await openSqliteConnection(dbPathLocal);
+    try {
+      await migrateSqlite(connLocal.client, DEFAULT_MIGRATIONS_DIR);
+      const repos = new SqliteUnionRepositories(connLocal.db);
+      const valRes = await validateSite({
+        projectRoot: ROOT,
+        siteDir: buildRes.outDir,
+        ci: false,
+        repos,
+        contentSource,
+      });
+      console.log(
+        `사이트 검증 (로컬): ok=${valRes.ok}, html=${valRes.htmlFilesChecked}, links=${valRes.linksChecked}, ledger=${valRes.ledgerRecordsChecked}, errors=${valRes.errors.length}`,
+      );
+      if (valRes.errors.length > 0) {
+        for (const err of valRes.errors.slice(0, 20)) console.error(' -', err);
+        process.exitCode = 1;
+      }
+    } finally {
+      connLocal.close();
+    }
+    return;
+  }
+
   if (cmd === 'build-site') {
     const { buildSite } = await import('../site/build-site.js');
     const res = await buildSite({
@@ -210,21 +320,6 @@ async function main(): Promise<void> {
       const { syncMasterConfig } = await import('../services/sync-config.js');
       const res = await syncMasterConfig({ projectRoot: ROOT, repos });
       console.log('마스터 설정 동기화 완료:', JSON.stringify(res));
-      return;
-    }
-
-    if (cmd === 'import-legacy') {
-      const acc = requireFlag(parsed, 'accounting');
-      const wp = requireFlag(parsed, 'workplace');
-      const { importLegacyData } = await import('../services/import-legacy.js');
-      const summary = await importLegacyData({
-        projectRoot: ROOT,
-        accountingRoot: path.resolve(acc),
-        workplaceRoot: path.resolve(wp),
-        repos,
-        blobs,
-      });
-      console.log('레거시 이관 완료:', JSON.stringify(summary));
       return;
     }
 
@@ -391,9 +486,10 @@ async function main(): Promise<void> {
         }
         return;
       }
-      const { MemberService, parseRoleScope } = await import(
-        '../services/member-service.js'
-      );
+      const [{ MemberService }, { parseRoleScope }] = await Promise.all([
+        import('../services/member-service.js'),
+        import('../domain/privacy.js'),
+      ]);
       const service = new MemberService(repos, blobs);
       if (sub === 'appoint') {
         const discRaw = flagOne(parsed, 'disclosure');
@@ -571,17 +667,8 @@ async function main(): Promise<void> {
     }
 
     if (cmd === 'sync-committee') {
-      const targetRaw = (flagOne(parsed, 'target') ?? 'local').toLowerCase();
-      if (!['local', 'remote', 'both'].includes(targetRaw)) {
-        throw new Error('--target 옵션은 local, remote, both 중 하나여야 합니다.');
-      }
-      const dryRun = parsed.flags.has('dry-run');
       const includePublicNames = parsed.flags.has('include-public-names');
       const initialPin = flagOne(parsed, 'initial-pin');
-      const committeeDbPath =
-        flagOne(parsed, 'committee-db') ??
-        path.join(ROOT, 'apps', 'committee', '.local', 'committee.db');
-      const committeeMigrationsDir = path.join(ROOT, 'apps', 'committee', 'drizzle');
 
       const [
         { summarizeOrganQuorum },
@@ -593,22 +680,10 @@ async function main(): Promise<void> {
         import('../storage/sqlite/committee-local-target.js'),
       ]);
 
-      const targets: CommitteeRosterTarget[] = [];
-      if (!dryRun) {
-        if (targetRaw === 'local' || targetRaw === 'both') {
-          targets.push(
-            new LocalSqliteCommitteeRosterTarget({
-              dbPath: committeeDbPath,
-              migrationsDir: committeeMigrationsDir,
-            }),
-          );
-        }
-        if (targetRaw === 'remote' || targetRaw === 'both') {
-          const url = flagOne(parsed, 'url') ?? process.env.COMMITTEE_SYNC_URL ?? '';
-          const secret = process.env.ROSTER_SYNC_SECRET ?? '';
-          targets.push(new HttpCommitteeRosterTarget({ baseUrl: url, secret }));
-        }
-      }
+      const { dryRun, targets } = resolveCommitteeSyncTargets<CommitteeRosterTarget>(parsed, ROOT, {
+        local: (opts) => new LocalSqliteCommitteeRosterTarget(opts),
+        remote: (opts) => new HttpCommitteeRosterTarget(opts),
+      });
 
       const { payload, results } = await syncOperatingCommitteeRoster({
         repos,
@@ -721,17 +796,8 @@ async function main(): Promise<void> {
     }
 
     if (cmd === 'sync-org-catalog') {
-      const targetRaw = (flagOne(parsed, 'target') ?? 'local').toLowerCase();
-      if (!['local', 'remote', 'both'].includes(targetRaw)) {
-        throw new Error('--target 옵션은 local, remote, both 중 하나여야 합니다.');
-      }
-      const dryRun = parsed.flags.has('dry-run');
       const orgCode = (flagOne(parsed, 'org') ?? 'POLS').toUpperCase();
       const revisionId = flagOne(parsed, 'revision');
-      const committeeDbPath =
-        flagOne(parsed, 'committee-db') ??
-        path.join(ROOT, 'apps', 'committee', '.local', 'committee.db');
-      const committeeMigrationsDir = path.join(ROOT, 'apps', 'committee', 'drizzle');
 
       const [
         { HttpCounterpartOrgSyncTarget, syncCounterpartOrgCatalog },
@@ -741,22 +807,10 @@ async function main(): Promise<void> {
         import('../storage/sqlite/committee-local-target.js'),
       ]);
 
-      const targets: CounterpartOrgSyncTarget[] = [];
-      if (!dryRun) {
-        if (targetRaw === 'local' || targetRaw === 'both') {
-          targets.push(
-            new LocalSqliteCounterpartOrgTarget({
-              dbPath: committeeDbPath,
-              migrationsDir: committeeMigrationsDir,
-            }),
-          );
-        }
-        if (targetRaw === 'remote' || targetRaw === 'both') {
-          const url = flagOne(parsed, 'url') ?? process.env.COMMITTEE_SYNC_URL ?? '';
-          const secret = process.env.ROSTER_SYNC_SECRET ?? '';
-          targets.push(new HttpCounterpartOrgSyncTarget({ baseUrl: url, secret }));
-        }
-      }
+      const { dryRun, targets } = resolveCommitteeSyncTargets<CounterpartOrgSyncTarget>(parsed, ROOT, {
+        local: (opts) => new LocalSqliteCounterpartOrgTarget(opts),
+        remote: (opts) => new HttpCounterpartOrgSyncTarget(opts),
+      });
 
       const { payload, results } = await syncCounterpartOrgCatalog({
         repos,

@@ -16,7 +16,10 @@ import {
   DEFAULT_STATUTORY_ORGANS,
   formatRoleScopeLabel,
 } from '../src/domain/organ-governance.js';
-import { verifyContentPrivacy } from '../src/domain/privacy.js';
+import {
+  computePrivacyHashes,
+  createPrivacyVerifier,
+} from '../src/domain/privacy.js';
 import {
   buildPublicProjectionSnapshot,
   isActiveUnionOfficialForPortal,
@@ -33,6 +36,8 @@ import { MemberService } from '../src/services/member-service.js';
 import { syncMasterConfig } from '../src/services/sync-config.js';
 import { syncLedgerFromFile } from '../src/services/sync-ledger.js';
 import { LocalFileStorage } from '../src/storage/blob-storage.js';
+import { buildSite } from '../src/site/build-site.js';
+import { validateSite } from '../src/site/validate-site.js';
 import { InMemoryContentSource } from '../src/storage/content-source.js';
 import { openSqliteConnection } from '../src/storage/sqlite/client.js';
 import { migrateSqlite } from '../src/storage/sqlite/migrate.js';
@@ -103,8 +108,13 @@ test('아키텍처 경계: domain은 I/O·DB·상위 계층을 import하지 않�
     ...(await collectTsFiles(path.join(REPO_ROOT, 'test'))),
   ];
   const forbiddenAppImport = /from\s+['"][^'"]*apps\/committee\//;
-  for (const file of trackedTsFiles) {
-    const src = await fs.readFile(file, 'utf8');
+  const sources = await Promise.all(
+    trackedTsFiles.map(async (file) => ({
+      file,
+      src: await fs.readFile(file, 'utf8'),
+    })),
+  );
+  for (const { file, src } of sources) {
     const rel = path.relative(REPO_ROOT, file).replace(/\\/g, '/');
     assert.ok(
       !forbiddenAppImport.test(src),
@@ -244,6 +254,183 @@ test('InMemoryContentSource는 파일시스템 없이 buildSiteRouteManifest·ge
   const precContract = manifest.find((c) => c.route === 'archive/precedents/sample-prec.html');
   assert.equal(precContract?.linkRestriction, 'index_only');
   assert.equal(precContract?.expectedRobots, 'noindex,follow');
+});
+
+test('InMemoryContentSource는 _source·config·data/public 파일 없이 buildSite와 validateSite를 완주한다', async () => {
+  const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'union-inmem-e2e-'));
+  const tmpOut = path.join(tmpRoot, 'out');
+  const salt = 'inmem-e2e-salt-0123';
+
+  try {
+    // Only static web/assets exists on disk (no _source, config, or data/public)
+    await fs.cp(
+      path.join(REPO_ROOT, 'web', 'assets'),
+      path.join(tmpRoot, 'web', 'assets'),
+      { recursive: true },
+    );
+    const pubDoc: DocumentRecordV3 = {
+      id: 'notice:mem-1',
+      category: 'notice',
+      route: 'archive/notice/mem-1.html',
+      title: '메모리 전용 공지',
+      summary: '디스크 원본 없이 생성된 테스트 문서입니다.',
+      dates: {
+        publishedOn: '2026-05-01',
+        modifiedOn: '2026-05-01',
+        reviewedOn: '2026-05-01',
+      },
+      workflow: { status: 'final', visibility: 'public' },
+      topicIds: [],
+      evidence: {
+        count: 0,
+        note: '',
+        noteVisibility: 'public',
+        sourceIds: [],
+        complete: true,
+      },
+      relatedDocumentIds: [],
+      displayOrder: 1,
+      presentation: { print: {} },
+    };
+
+    const graph: ContentGraph = {
+      schemaVersion: 3,
+      projectRoot: tmpRoot,
+      documents: [pubDoc],
+      listedDocuments: [pubDoc],
+      documentsById: new Map([[pubDoc.id, pubDoc]]),
+      topicsById: new Map(),
+      sourcesById: new Map(),
+      sourcePathsById: new Map(),
+      momSourcesById: new Map(),
+    };
+
+    const ledgerObj = {
+      meta: {
+        syncedAt: '2026-05-31T00:00:00Z',
+        totalRecords: 1,
+        monthsRange: ['2026-05', '2026-05'] as [string, string],
+        sanitized: true,
+      },
+      records: [
+        {
+          tx_id: 'HQ-2026-001',
+          unit: '본부',
+          year: 2026,
+          ym: '2026-05',
+          date: '2026-05-05',
+          gubun: '수입',
+          gwan: '조합비수입',
+          hang: '정기조합비',
+          mok: '공무직 조합비',
+          exp_type: '',
+          fund: '일반회계',
+          target: '조합원',
+          attr_ym: '2026-05',
+          inc: 100000,
+          exp: 0,
+          unit_bal: 100000,
+          note: '조합비',
+          memo: '',
+        },
+      ],
+    };
+    const orgSummaryObj = {
+      generatedAt: '2026-05-31T00:00:00Z',
+      totalActive: 1,
+      totalHistorical: 1,
+      units: [
+        {
+          code: 'HQ',
+          officialName: '본조',
+          shortName: '본부',
+          fullName: '우체국물류지원단 물류노동조합 본조합',
+          status: 'active' as const,
+          activeCount: 1,
+          byEmployment: { 공무직: 1 },
+          byShift: { 주간: 1 },
+        },
+      ],
+      monthlyFlows: [],
+    };
+    const officialsObj = { officials: [] };
+    const linksObj = { links: [] };
+    const privacyHashes = computePrivacyHashes({}, salt);
+
+    const contentSource = new InMemoryContentSource({
+      graph,
+      portalConfig: {
+        coa: {
+          accounts: [
+            {
+              category: '수입',
+              gwan: '조합비수입',
+              hang: '정기조합비',
+              mok: '공무직 조합비',
+              description: '정기 조합비',
+            },
+          ],
+          expenseTypes: [],
+          fundTypes: ['일반회계'],
+        },
+        units: [
+          {
+            code: 'HQ',
+            name: '본조',
+            officialName: '본조',
+            shortName: '본부',
+            fullName: '우체국물류지원단 물류노동조합 본조합',
+            status: 'active',
+            openedOn: '2020-01-01',
+            closedOn: null,
+            ledgerSheet: '본부',
+            rawDir: 'HQ',
+            note: '',
+          },
+        ],
+      },
+      publicProjection: {
+        ledger: ledgerObj,
+        ledgerRaw: JSON.stringify(ledgerObj),
+        orgSummary: orgSummaryObj,
+        orgSummaryRaw: JSON.stringify(orgSummaryObj),
+        officials: officialsObj,
+        officialsRaw: JSON.stringify(officialsObj),
+        links: linksObj,
+        linksRaw: JSON.stringify(linksObj),
+        privacyHashes,
+        privacyHashesRaw: JSON.stringify(privacyHashes),
+      },
+      documentSources: {
+        [pubDoc.id]: {
+          docId: pubDoc.id,
+          content: '# 메모리 공지\n\n디스크 원본 파일 없이 생성된 본문입니다.\n',
+          format: 'markdown',
+          relLabel: '_source/notice/mem-1.md',
+        },
+      },
+    });
+
+    const buildRes = await buildSite({
+      projectRoot: tmpRoot,
+      outDir: tmpOut,
+      currentYm: '2026-05',
+      contentSource,
+    });
+    assert.ok(buildRes.pagesWritten >= 10);
+
+    const valRes = await validateSite({
+      projectRoot: tmpRoot,
+      siteDir: tmpOut,
+      ci: true,
+      salt,
+      currentYm: '2026-05',
+      contentSource,
+    });
+    assert.equal(valRes.ok, true, valRes.errors.join('\n'));
+  } finally {
+    await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });
 
 test('직책 공개 등급 가드, Blob 트랜잭션 보상 정리, 마스터 설정 동기화 및 문서-거래 연결 해제를 검증한다', async () => {
@@ -520,14 +707,11 @@ test('runPrivacyAudit는 읽기 전용(.env 미생성)이며 해시 누락·HTML
       '<p>홍길동 노출</p>',
       '</body></html>',
     ].join('\n');
-    const htmlFindings = verifyContentPrivacy(
-      {
-        format: 'html',
-        content: htmlWithBlocks,
-        policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
-      },
-      { bundle: testBundle },
-    );
+    const htmlFindings = createPrivacyVerifier({ bundle: testBundle }).verify({
+      format: 'html',
+      content: htmlWithBlocks,
+      policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
+    });
     assert.equal(htmlFindings.length, 1);
     assert.equal(htmlFindings[0]!.line, 6);
   } finally {

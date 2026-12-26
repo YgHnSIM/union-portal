@@ -140,19 +140,30 @@
       wrap.dataset.syncBound = "1";
 
       const defaultHtml = readout.innerHTML;
+      const metaByIdx = new Map();
+      wrap.querySelectorAll(".waffle-legend-btn[data-idx], [data-idx][data-label]").forEach((node) => {
+        const idx = node.getAttribute("data-idx");
+        if (idx === null || metaByIdx.has(idx)) return;
+        metaByIdx.set(idx, {
+          label: node.getAttribute("data-label") || "",
+          val: node.getAttribute("data-val") || "",
+          color: node.getAttribute("data-color") || "",
+        });
+      });
       bindSyncedHighlight(
         wrap,
         "[data-idx]",
-        (_idx, el) => {
+        (idx, el) => {
+          const fallback = metaByIdx.get(String(idx));
           const keyEl = readout.querySelector(".readout-key");
           const valEl = readout.querySelector(".readout-val");
           const itemEl = readout.querySelector(".readout-item");
-          if (keyEl) keyEl.textContent = el.getAttribute("data-label") || "";
-          if (valEl) valEl.textContent = el.getAttribute("data-val") || "";
+          if (keyEl) keyEl.textContent = el.getAttribute("data-label") || (fallback ? fallback.label : "");
+          if (valEl) valEl.textContent = el.getAttribute("data-val") || (fallback ? fallback.val : "");
           if (itemEl) {
             itemEl.style.setProperty(
               "--swatch-color",
-              el.getAttribute("data-color") || "",
+              el.getAttribute("data-color") || (fallback ? fallback.color : ""),
             );
           }
         },

@@ -95,9 +95,9 @@
       return;
     }
     const category = article.dataset.documentCategory || '문서';
-    const title = normalizeText(article.querySelector('h1') && article.querySelector('h1').innerText);
+    const title = normalizeText(article.querySelector('h1') && article.querySelector('h1').textContent);
     const body = article.querySelector('[data-copy-body]') || article;
-    const text = [`[${category}]`, title, normalizeText(body.innerText)].filter(Boolean).join('\n\n');
+    const text = [`[${category}]`, title, normalizeText(body.textContent)].filter(Boolean).join('\n\n');
     copyText(text, '본문을 클립보드에 복사했습니다.', '복사하지 못했습니다. 내용을 직접 선택해 복사해주세요.');
   }
 
@@ -212,10 +212,10 @@
   }
 
   function tableLabel(table, index) {
-    const caption = normalizeText(table.querySelector('caption') && table.querySelector('caption').innerText);
+    const caption = normalizeText(table.querySelector('caption') && table.querySelector('caption').textContent);
     if (caption) return caption;
     const heading = table.closest('section') && table.closest('section').querySelector('h2, h3');
-    return normalizeText(heading && heading.innerText) || `${normalizeText(document.title) || '문서'} 표 ${index + 1}`;
+    return normalizeText(heading && heading.textContent) || `${normalizeText(document.title) || '문서'} 표 ${index + 1}`;
   }
 
   function isNumericColumn(label) {
@@ -237,8 +237,9 @@
 
   function prepareResponsiveTables() {
     const tables = Array.from(document.querySelectorAll('table.mom-table, table.post-table'));
+    const containersToMeasure = [];
     tables.forEach((table, tableIndex) => {
-      let container = table.closest('.table-container');
+      let container = table.closest('.table-container, .table-wrapper');
       if (!container) {
         container = document.createElement('div');
         container.className = 'table-container';
@@ -250,7 +251,7 @@
       const headerCells = rows[0]
         ? Array.from(rows[0].querySelectorAll(':scope > th, :scope > td'))
         : [];
-      const headers = headerCells.map((cell) => normalizeText(cell.innerText));
+      const headers = headerCells.map((cell) => normalizeText(cell.textContent));
       const columnCount = headers.length || Math.max(0, ...rows.map((row) => row.children.length));
       const requestedStack = table.dataset.mobileLayout === 'stack';
       const mode = requestedStack ? 'stack' : (columnCount <= 2 ? 'native' : 'scroll');
@@ -289,8 +290,29 @@
       };
       container.addEventListener('scroll', scheduleUpdate, { passive: true });
       if (window.ResizeObserver) new ResizeObserver(scheduleUpdate).observe(container);
-      scheduleUpdate();
+      containersToMeasure.push(container);
     });
+    if (containersToMeasure.length) {
+      window.requestAnimationFrame(() => {
+        const states = containersToMeasure.map((container) => ({
+          container,
+          overflowing: container.dataset.tableMode !== 'stack'
+            && container.scrollWidth > container.clientWidth + 1,
+          scrollStart: container.scrollLeft > 1,
+          scrollEnd: container.scrollLeft + container.clientWidth < container.scrollWidth - 1,
+        }));
+        states.forEach(({ container, overflowing, scrollStart, scrollEnd }) => {
+          container.classList.toggle('has-overflow', overflowing);
+          if (!overflowing) {
+            delete container.dataset.scrollStart;
+            delete container.dataset.scrollEnd;
+            return;
+          }
+          container.dataset.scrollStart = String(scrollStart);
+          container.dataset.scrollEnd = String(scrollEnd);
+        });
+      });
+    }
   }
 
   function tocGroups(headings) {
@@ -315,7 +337,7 @@
     const body = article.querySelector('[data-copy-body]');
     if (!body) return null;
     const headings = Array.from(body.querySelectorAll('h2, h3'))
-      .filter((heading) => normalizeText(heading.innerText));
+      .filter((heading) => normalizeText(heading.textContent));
     if (!headings.length) return null;
     headings.forEach((heading, index) => {
       if (!heading.id) heading.id = `section-${index + 1}`;
@@ -336,7 +358,7 @@
         const link = document.createElement('a');
         link.className = 'document-toc-link document-toc-section';
         link.href = `#${group.heading.id}`;
-        link.textContent = normalizeText(group.heading.innerText);
+        link.textContent = normalizeText(group.heading.textContent);
         item.appendChild(link);
       }
       if (group.children.length) {
@@ -347,7 +369,7 @@
           const link = document.createElement('a');
           link.className = 'document-toc-link document-toc-child';
           link.href = `#${heading.id}`;
-          link.textContent = normalizeText(heading.innerText);
+          link.textContent = normalizeText(heading.textContent);
           child.appendChild(link);
           children.appendChild(child);
         });

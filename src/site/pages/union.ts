@@ -1,3 +1,8 @@
+import type {
+  BylawsDocument,
+  BylawsLawDocument,
+  BylawsRevisionDocument,
+} from '../../domain/bylaws.js';
 import { formatRoleScopeLabel } from '../../domain/organ-governance.js';
 import {
   isActiveUnionOfficialForPortal,
@@ -6,17 +11,12 @@ import {
 } from '../../domain/public-projection.js';
 import type { DocumentRecordV3 } from '../../domain/types.js';
 import {
-  type BylawsDocument,
   buildBylawsFullHtml,
   buildBylawsGuideHtml,
 } from '../bylaws.js';
-import {
-  type BylawsLawDocument,
-  buildBylawsLawHtml,
-} from '../bylaws-law.js';
+import { buildBylawsLawHtml } from '../bylaws-law.js';
 import {
   BYLAWS_REVISION_DATA_ROUTE,
-  type BylawsRevisionDocument,
   buildBylawsRevisionDataJs,
   buildBylawsRevisionDiffHtml,
   buildBylawsRevisionFullHtml,
@@ -26,6 +26,7 @@ import {
   computePrefixForRoute,
   escapeAttr,
   escapeHtml,
+  formatIsoDate,
   renderPageShell,
   renderUnionEmblemSvg,
   renderUnionSubnav,
@@ -138,7 +139,7 @@ export function buildUnionPages(
   <section class="section-band" aria-labelledby="sec-union-bylaws">
     <div class="section-head">
       <h2 id="sec-union-bylaws">3. 노동조합 규약 안내</h2>
-      <span class="section-sub">${escapeHtml(bylawsDoc.meta.enactedOn.replace(/-/g, '.'))} 제정 · ${escapeHtml(bylawsDoc.meta.amendedOn.replace(/-/g, '.'))} 개정</span>
+      <span class="section-sub">${escapeHtml(formatIsoDate(bylawsDoc.meta.enactedOn))} 제정 · ${escapeHtml(formatIsoDate(bylawsDoc.meta.amendedOn))} 개정</span>
     </div>
     <div class="union-bylaws-banner">
       <div>
@@ -219,7 +220,7 @@ export function buildUnionPages(
       prefix,
       baseUrl,
       assets,
-      styles: ['archive'],
+      styles: ['union'],
       subnavHtml: bylawsDoc ? renderUnionSubnav('', 'org') : undefined,
       bodyHtml,
     }),

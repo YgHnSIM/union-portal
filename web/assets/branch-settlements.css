@@ -138,41 +138,7 @@
 }
 
 @layer responsive {
-  @media print {
-    .study-launch-callout__actions,
-    .study-launch-inline {
-      display: none !important;
-    }
-
-    .cba-draft-details::details-content {
-      display: block !important;
-      content-visibility: visible !important;
-      block-size: auto !important;
-    }
-
-    .cba-draft-details {
-      break-inside: auto;
-    }
-
-    .cba-clause-list > li {
-      break-inside: avoid;
-    }
-  }
-
   @media (max-width: 720px) {
-    .cba-draft-summary {
-      padding: 0.85rem 0.95rem;
-    }
-
-    .cba-draft-body {
-      padding: 0.95rem 0.95rem 1.05rem;
-    }
-
-    .cba-sub-list,
-    .cba-item-list {
-      padding-inline-start: 0.85rem;
-    }
-
     .branch-recon-block,
     .branch-year-section {
       padding: 0.85rem 0.8rem;

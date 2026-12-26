@@ -13,9 +13,10 @@ import {
 import {
   createPrivacyVerifier,
   formatPrivacyFinding,
-  type PrivacyHashIndex,
+  policyForDocument,
+  policyForSiteRoute,
+  verifyPublicProjectionTexts,
   type PrivacyVerifierMaterial,
-  type PrivacyZonePolicy,
 } from '../domain/privacy.js';
 import {
   type PublicLedgerJson,
@@ -38,9 +39,8 @@ import {
 } from '../storage/content-source.js';
 import { readConfiguredPrivacySalt } from '../storage/privacy-salt.js';
 import type { UnionRepositories } from '../storage/repositories.js';
-import { findMarkdownSyntaxResidues } from './markdown-residues.js';
+import { findMarkdownSyntaxResidues } from './markdown.js';
 import { SITE_BASE_URL, canonicalUrlForRoute } from './shell.js';
-import { readJsonFile } from './site-context.js';
 
 export interface ValidateSiteOptions {
   projectRoot: string;
@@ -184,13 +184,10 @@ export async function validateSite(
   const contentSource =
     options.contentSource ?? new FileSystemContentSource(projectRoot);
   const graph = contentSource.load();
-  const coaCfg = readJsonFile<{ accounts: Account[] }>(
-    path.join(projectRoot, 'config', 'coa.json'),
-  );
-  const unitsCfg = readJsonFile<{ units: Unit[] }>(
-    path.join(projectRoot, 'config', 'units.json'),
-  );
-  const publicDir = path.join(projectRoot, 'data', 'public');
+  const portalConfig = contentSource.loadPortalConfig();
+  const coaCfg = portalConfig.coa;
+  const unitsCfg = { units: portalConfig.units };
+  const projection = contentSource.loadPublicProjection();
 
   // 1b. Historical Branch Annual Settlements validation
   const branchValidation = contentSource.validateBranchSettlements(
@@ -212,17 +209,12 @@ export async function validateSite(
   const precedents = contentSource.loadStandalonePrecedents();
 
   // 2. Load privacy verification material & compile single session verifier
-  const officialsPath = path.join(publicDir, 'public_officials.json');
-  const officialsRawText = fs.readFileSync(officialsPath, 'utf8');
-  const officialsJson = JSON.parse(
-    officialsRawText.replace(/^\uFEFF/, ''),
-  ) as PublicOfficialsJson;
-
-  const hashIndexPath = path.join(publicDir, 'privacy_hashes.json');
-  let hashIndex: PrivacyHashIndex | undefined;
-  if (fs.existsSync(hashIndexPath)) {
-    hashIndex = readJsonFile<PrivacyHashIndex>(hashIndexPath);
+  if (!projection.officials || projection.officialsRaw === null) {
+    throw new Error('공개 직무자 파일이 없습니다: data/public/public_officials.json');
   }
+  const officialsRawText = projection.officialsRaw;
+  const officialsJson = projection.officials;
+  const hashIndex = projection.privacyHashes;
   const salt =
     options.salt?.trim() ||
     (ciMode
@@ -252,23 +244,16 @@ export async function validateSite(
   let months: string[] = [];
   let years: number[] = [];
 
-  const sourceLedgerPath = path.join(publicDir, 'ledger_public.json');
-  let sourceLedgerText: string | null = null;
+  const sourceLedgerText = projection.ledgerRaw;
+  const sourceLedgerParsed = projection.ledger;
   let sourceLedgerCanonical: string | null = null;
 
-  if (!fs.existsSync(sourceLedgerPath)) {
-    errors.push(
-      `공개 원장 파일이 없습니다: ${path.relative(projectRoot, sourceLedgerPath)}`,
-    );
+  if (sourceLedgerText === null || sourceLedgerParsed === null) {
+    errors.push('공개 원장 파일이 없습니다: data/public/ledger_public.json');
   } else {
-    sourceLedgerText = fs.readFileSync(sourceLedgerPath, 'utf8');
-    const pub = JSON.parse(
-      sourceLedgerText.replace(/^\uFEFF/, ''),
-    ) as PublicLedgerJson;
-    sourceLedgerCanonical = JSON.stringify(pub);
-    ledgerRecordsChecked = pub.records.length;
+    ledgerRecordsChecked = sourceLedgerParsed.records.length;
 
-    const entries = publicLedgerToEntries(pub);
+    const entries = publicLedgerToEntries(sourceLedgerParsed);
     const math = validateLedgerRecords(entries, coaCfg.accounts);
     errors.push(...math.errors);
 
@@ -288,13 +273,18 @@ export async function validateSite(
     errors.push(
       `공개 원장 파일이 없습니다: ${path.relative(projectRoot, builtLedgerPath)}`,
     );
-  } else if (sourceLedgerCanonical !== null) {
+  } else if (sourceLedgerParsed !== null && sourceLedgerText !== null) {
     try {
-      const builtPub = readJsonFile<PublicLedgerJson>(builtLedgerPath);
-      if (JSON.stringify(builtPub) !== sourceLedgerCanonical) {
-        errors.push(
-          '빌드된 공개 원장(_site/accounting/data/public_ledger.json)이 data/public/ledger_public.json과 일치하지 않습니다.',
-        );
+      const builtRaw = fs.readFileSync(builtLedgerPath, 'utf8').replace(/^\uFEFF/, '');
+      const cleanSourceTrimmed = sourceLedgerText.replace(/^\uFEFF/, '').trim();
+      if (builtRaw.trim() !== cleanSourceTrimmed) {
+        const builtPub = JSON.parse(builtRaw) as PublicLedgerJson;
+        sourceLedgerCanonical ??= JSON.stringify(sourceLedgerParsed);
+        if (JSON.stringify(builtPub) !== sourceLedgerCanonical) {
+          errors.push(
+            '빌드된 공개 원장(_site/accounting/data/public_ledger.json)이 data/public/ledger_public.json과 일치하지 않습니다.',
+          );
+        }
       }
     } catch (err) {
       errors.push(
@@ -322,61 +312,49 @@ export async function validateSite(
     contractByRoute.set(contract.route, contract);
   }
 
-  // 4. Scan data/public/*.json strict zero-PII via compiled session verifier
+  // 4. Scan data/public/*.json & branch settlements via unified domain verifier
+  const projectionScanFiles: Array<{
+    label: string;
+    content: string;
+    kind: 'officials' | 'zero_pii';
+  }> = [];
   if (sourceLedgerText !== null) {
-    const findings = privacyVerifier.verify({
-      format: 'text',
+    projectionScanFiles.push({
+      label: 'data/public/ledger_public.json',
       content: sourceLedgerText,
-      policy: { mode: 'zero_pii' },
+      kind: 'zero_pii',
     });
-    for (const f of findings) {
-      errors.push(formatPrivacyFinding('data/public/ledger_public.json', f));
-    }
   }
-  for (const jsonName of ['org_summary.json', 'document_ledger_links.json']) {
-    const p = path.join(publicDir, jsonName);
-    if (!fs.existsSync(p)) continue;
-    const findings = privacyVerifier.verify({
-      format: 'text',
-      content: fs.readFileSync(p, 'utf8'),
-      policy: { mode: 'zero_pii' },
+  if (projection.orgSummaryRaw !== null) {
+    projectionScanFiles.push({
+      label: 'data/public/org_summary.json',
+      content: projection.orgSummaryRaw,
+      kind: 'zero_pii',
     });
-    for (const f of findings) {
-      errors.push(formatPrivacyFinding(`data/public/${jsonName}`, f));
-    }
   }
-  {
-    const allowedAllOfficials = new Set(
-      officialsJson.officials.map((o) => o.name).filter(Boolean),
-    );
-    const findings = privacyVerifier.verify({
-      format: 'text',
-      content: officialsRawText,
-      policy: { mode: 'allowlist', allowedNames: allowedAllOfficials },
+  if (projection.linksRaw !== null) {
+    projectionScanFiles.push({
+      label: 'data/public/document_ledger_links.json',
+      content: projection.linksRaw,
+      kind: 'zero_pii',
     });
-    for (const f of findings) {
-      errors.push(formatPrivacyFinding('data/public/public_officials.json', f));
-    }
   }
-
-  const branchSettlementsPath = path.join(
-    projectRoot,
-    '_source',
-    'accounting',
-    'branch-settlements.json',
+  projectionScanFiles.push({
+    label: 'data/public/public_officials.json',
+    content: officialsRawText,
+    kind: 'officials',
+  });
+  const branchSettlementsRaw = contentSource.readBranchSettlementsRaw();
+  if (branchSettlementsRaw !== null) {
+    projectionScanFiles.push({
+      label: '_source/accounting/branch-settlements.json',
+      content: branchSettlementsRaw,
+      kind: 'zero_pii',
+    });
+  }
+  errors.push(
+    ...verifyPublicProjectionTexts(privacyVerifier, projectionScanFiles, officialsJson),
   );
-  if (fs.existsSync(branchSettlementsPath)) {
-    const findings = privacyVerifier.verify({
-      format: 'text',
-      content: fs.readFileSync(branchSettlementsPath, 'utf8'),
-      policy: { mode: 'zero_pii' },
-    });
-    for (const f of findings) {
-      errors.push(
-        formatPrivacyFinding('_source/accounting/branch-settlements.json', f),
-      );
-    }
-  }
 
   // 5. Inspect built _site/ (single directory walk -> O(1) Set lookups)
   if (!fs.existsSync(siteDir)) {
@@ -488,14 +466,9 @@ export async function validateSite(
   // Union of allowed officials across listed public docs (for archive index pages)
   const allPublicDocOfficialNames = new Set<string>();
   for (const doc of graph.listedDocuments) {
-    const docAllowed = privacyVerifier.resolveAllowedNames({
-      mode: 'tiered_public_activity',
-      refDate: doc.dates.eventOn ?? doc.dates.publishedOn ?? null,
-      currentYm,
-      allowHistoricalOfficials: Boolean(
-        !doc.dates.eventOn && doc.topicIds.includes('union-history'),
-      ),
-    });
+    const docAllowed = privacyVerifier.resolveAllowedNames(
+      policyForDocument(doc, currentYm),
+    );
     for (const n of docAllowed) allPublicDocOfficialNames.add(n);
   }
 
@@ -631,33 +604,12 @@ export async function validateSite(
     }
 
     // Dual-zone privacy verification reusing pre-parsed AST & compiled session verifier
-    let policy: PrivacyZonePolicy | null = null;
-    if (
-      relPosix === 'index.html' ||
-      relPosix.startsWith('accounting/') ||
-      relPosix.startsWith('archive/precedents/')
-    ) {
-      policy = { mode: 'zero_pii' };
-    } else if (relPosix.startsWith('union/')) {
-      policy =
-        relPosix === 'union/index.html'
-          ? { mode: 'active_portal_officials', currentYm }
-          : { mode: 'zero_pii' };
-    } else if (relPosix.startsWith('archive/')) {
-      const isIndex =
-        relPosix === 'archive/index.html' ||
-        CATEGORY_REGISTRY.some((c) => relPosix === `${c.directory}/index.html`);
-      policy = isIndex
-        ? { mode: 'allowlist', allowedNames: allPublicDocOfficialNames }
-        : {
-            mode: 'tiered_public_activity',
-            refDate: doc ? (doc.dates.eventOn ?? doc.dates.publishedOn ?? null) : null,
-            currentYm,
-            allowHistoricalOfficials: Boolean(
-              doc && !doc.dates.eventOn && doc.topicIds.includes('union-history'),
-            ),
-          };
-    }
+    const policy = policyForSiteRoute({
+      route: relPosix,
+      doc,
+      currentYm,
+      allPublicDocOfficialNames,
+    });
 
     if (policy) {
       const findings = privacyVerifier.verify({
