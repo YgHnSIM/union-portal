@@ -148,9 +148,22 @@ a:hover { color: var(--accent-terra); }
 }
 .reading-progress__bar {
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: linear-gradient(90deg, var(--accent-navy), var(--accent-terra));
-  transition: width 80ms linear;
+  transform-origin: 0 50%;
+  transform: scaleX(0);
+}
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    @keyframes study-grow-progress {
+      from { transform: scaleX(0); }
+      to { transform: scaleX(1); }
+    }
+    .reading-progress__bar {
+      animation: study-grow-progress auto linear;
+      animation-timeline: scroll();
+    }
+  }
 }
 
 .toolbar {
@@ -546,6 +559,12 @@ a:hover { color: var(--accent-terra); }
 .mode-banner strong { color: var(--accent-navy); }
 
 .chapter { margin-bottom: 52px; }
+@media screen {
+  main.main-column > section.chapter:nth-of-type(n+3) {
+    content-visibility: auto;
+    contain-intrinsic-size: auto none auto 900px;
+  }
+}
 .chapter-title {
   font-family: var(--font-serif);
   font-size: clamp(1.28rem, 2.3vw, 1.58rem);

@@ -20,6 +20,7 @@ import {
   computePrefixForRoute,
   escapeAttr,
   escapeHtml,
+  hashedSiteHref,
   renderDocumentToolsWidget,
   renderPageShell,
   renderUnionSubnav,
@@ -328,12 +329,16 @@ function renderDraftContentHtml(entry: FlattenedRevisionEntry): string {
       : '초기 검토 시안';
   const showInitialDetails = isKeepCurrent || hasCustomWorking;
 
-  return `<div class="rev-draft-origin" data-origin-for="${escapeAttr(entry.id)}" data-origin-kind="${escapeAttr(originKind)}">${escapeHtml(originText)}</div>
-    <div class="rev-active-lines" data-active-lines-for="${escapeAttr(entry.id)}">${renderLinesHtml(activeLines)}</div>
-    <details class="rev-initial-draft-details" data-initial-details-for="${escapeAttr(entry.id)}"${showInitialDetails ? '' : ' hidden'}>
+  const initialDetailsHtml = showInitialDetails
+    ? `<details class="rev-initial-draft-details" data-initial-details-for="${escapeAttr(entry.id)}">
       <summary class="rev-initial-draft-summary">초기 검토 시안(기준안) 원문 대조</summary>
       <div class="rev-initial-draft-body">${renderLinesHtml(entry.revisedLines)}</div>
-    </details>`;
+    </details>`
+    : '';
+
+  return `<div class="rev-draft-origin" data-origin-for="${escapeAttr(entry.id)}" data-origin-kind="${escapeAttr(originKind)}">${escapeHtml(originText)}</div>
+    <div class="rev-active-lines" data-active-lines-for="${escapeAttr(entry.id)}">${renderLinesHtml(activeLines)}</div>
+    ${initialDetailsHtml}`;
 }
 
 function renderDelibBadgesHtml(
@@ -404,26 +409,6 @@ function renderCrossLinksHtml(
     );
   }
   return `<div class="rev-cross-links no-print">${chips.join('')}</div>`;
-}
-
-function buildSearchText(entry: FlattenedRevisionEntry): string {
-  const delib = entry.deliberation;
-  const logText = delib.meetingLogs
-    .map((l) => `${l.date} ${l.meetingTitle} ${l.speakerRole} ${l.summary} ${l.decision}`)
-    .join(' ');
-  return [
-    entry.currentRef,
-    entry.revisedRef,
-    entry.reason,
-    entry.currentLines.join(' '),
-    entry.revisedLines.join(' '),
-    (delib.workingLines ?? []).join(' '),
-    delib.tftPriority ?? '',
-    logText,
-  ]
-    .join(' ')
-    .replace(/\s+/g, ' ')
-    .toLowerCase();
 }
 
 function renderUnlistedBanner(
@@ -561,12 +546,16 @@ function renderDeliberationStudioHtml(
   </section>`;
 }
 
-function serializeEmbeddedRevisionJson(doc: BylawsRevisionDocument): string {
+export const BYLAWS_REVISION_DATA_ROUTE = 'union/bylaws-revision-data.js';
+
+export function buildBylawsRevisionDataJs(doc: BylawsRevisionDocument): string {
   const safeJson = JSON.stringify(doc)
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026');
-  return `<script type="application/json" id="bylaws-revision-data">${safeJson}</script>`;
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+  return `window.__UNION_BYLAWS_REVISION_DATA__=${safeJson};\n`;
 }
 
 export function buildBylawsRevisionDiffHtml(
@@ -576,6 +565,11 @@ export function buildBylawsRevisionDiffHtml(
 ): string {
   const route = 'union/bylaws-revision-diff.html';
   const prefix = computePrefixForRoute(route);
+  const revisionDataHref = hashedSiteHref(
+    'bylaws-revision-data.js',
+    BYLAWS_REVISION_DATA_ROUTE,
+    assets,
+  );
   const allEntries = flattenRevisionEntries(doc);
   const counts = countByChangeType(allEntries);
   const statusCounts = countByDelibStatus(allEntries);
@@ -618,7 +612,7 @@ export function buildBylawsRevisionDiffHtml(
           const label = changeLabel(doc.meta, entry.changeType);
           const refMoved =
             entry.currentRef !== entry.revisedRef && entry.currentRef !== '(신설)';
-          return `<tr id="${escapeAttr(`diff-${entry.id}`)}" tabindex="-1" class="rev-diff-row" data-rev-item="true" data-delib-id="${escapeAttr(entry.id)}" data-change-type="${escapeAttr(entry.changeType)}" data-delib-status="${escapeAttr(delib.status)}" data-target-wave="${escapeAttr(delib.targetWave)}" data-tft-priority="${escapeAttr(delib.tftPriority ?? '')}" data-search="${escapeAttr(buildSearchText(entry))}">
+          return `<tr id="${escapeAttr(`diff-${entry.id}`)}" tabindex="-1" class="rev-diff-row" data-rev-item="true" data-delib-id="${escapeAttr(entry.id)}" data-change-type="${escapeAttr(entry.changeType)}" data-delib-status="${escapeAttr(delib.status)}" data-target-wave="${escapeAttr(delib.targetWave)}" data-tft-priority="${escapeAttr(delib.tftPriority ?? '')}">
             <th scope="row" class="rev-cell-meta">
               <div class="rev-row-head">
                 <strong class="rev-row-title">${escapeHtml(entry.revisedRef)}</strong>
@@ -674,7 +668,7 @@ export function buildBylawsRevisionDiffHtml(
     .join('');
 
   const bodyHtml = `
-  <article class="document-article bylaws-revision-page bylaws-revision-diff-page" data-document-category="규약 개정안 신·구조문대비표" data-skip-auto-toc="true">
+  <article class="document-article bylaws-revision-page bylaws-revision-diff-page" data-document-category="규약 개정안 신·구조문대비표" data-skip-auto-toc="true" data-revision-data-src="${escapeAttr(revisionDataHref)}">
     ${renderUnlistedBanner(
       '미등재 검토·심의 시안 · noindex',
       '이 페이지는 규약 개정 TFT·정기 운영위원회 다회차 심의용 <strong>신·구조문대비표</strong> 미등재 화면이며, 포털 메뉴·<code>sitemap.xml</code> 및 공개 규약 화면에서는 링크되지 않습니다.',
@@ -754,7 +748,6 @@ export function buildBylawsRevisionDiffHtml(
       <strong>검토 및 의결 절차 안내</strong>
       <p>${escapeHtml(doc.meta.lawRefNote)} · ${escapeHtml(doc.meta.auditedNote)}. 각 조문은 TF·운영위원회 다회차 심의를 거쳐 잠정확정 후 최종 TF/운영위 의결을 통해 대의원대회(또는 총회) 특별결의로 최종 확정됩니다.</p>
     </aside>
-    ${serializeEmbeddedRevisionJson(doc)}
   </article>
   ${renderDocumentToolsWidget()}`;
 
@@ -806,7 +799,7 @@ function renderRevisionFullArticleHtml(
       ? `<p class="rev-reason-note"><strong>정비 요지${art.currentRef !== art.revisedRef ? ` (현행 ${escapeHtml(art.currentRef)})` : ''}:</strong> ${escapeHtml(art.reason)}</p>`
       : '';
 
-  return `<article class="bylaw-article" id="${escapeAttr(art.id)}" tabindex="-1" data-rev-item="true" data-delib-id="${escapeAttr(art.id)}" data-chapter-id="${escapeAttr(chapterId)}"${sectionId ? ` data-section-id="${escapeAttr(sectionId)}"` : ''} data-change-type="${escapeAttr(art.changeType)}" data-delib-status="${escapeAttr(delib.status)}" data-target-wave="${escapeAttr(delib.targetWave)}" data-tft-priority="${escapeAttr(delib.tftPriority ?? '')}" data-search="${escapeAttr(buildSearchText(entry))}">
+  return `<article class="bylaw-article" id="${escapeAttr(art.id)}" tabindex="-1" data-rev-item="true" data-delib-id="${escapeAttr(art.id)}" data-chapter-id="${escapeAttr(chapterId)}"${sectionId ? ` data-section-id="${escapeAttr(sectionId)}"` : ''} data-change-type="${escapeAttr(art.changeType)}" data-delib-status="${escapeAttr(delib.status)}" data-target-wave="${escapeAttr(delib.targetWave)}" data-tft-priority="${escapeAttr(delib.tftPriority ?? '')}">
     <header class="bylaw-article-head">
       <h3>
         <span class="bylaw-article-num">${escapeHtml(num)}</span>${title ? `<span class="bylaw-article-title">(${escapeHtml(title)})</span>` : ''}
@@ -834,6 +827,11 @@ export function buildBylawsRevisionFullHtml(
 ): string {
   const route = 'union/bylaws-revision-full.html';
   const prefix = computePrefixForRoute(route);
+  const revisionDataHref = hashedSiteHref(
+    'bylaws-revision-data.js',
+    BYLAWS_REVISION_DATA_ROUTE,
+    assets,
+  );
   const allEntries = flattenRevisionEntries(doc);
   const counts = countByChangeType(allEntries);
 
@@ -911,7 +909,7 @@ export function buildBylawsRevisionFullHtml(
             lawCmpId: att.lawCmpId,
             deliberation: delib,
           };
-          return `<li id="${escapeAttr(att.id)}" tabindex="-1" class="bylaw-attachment-item rev-attachment-item" data-rev-item="true" data-delib-id="${escapeAttr(att.id)}" data-chapter-id="${escapeAttr(doc.addenda.id)}" data-change-type="${escapeAttr(att.changeType)}" data-delib-status="${escapeAttr(delib.status)}" data-target-wave="${escapeAttr(delib.targetWave)}" data-tft-priority="${escapeAttr(delib.tftPriority ?? '')}" data-search="${escapeAttr(buildSearchText(attEntry))}">
+          return `<li id="${escapeAttr(att.id)}" tabindex="-1" class="bylaw-attachment-item rev-attachment-item" data-rev-item="true" data-delib-id="${escapeAttr(att.id)}" data-chapter-id="${escapeAttr(doc.addenda.id)}" data-change-type="${escapeAttr(att.changeType)}" data-delib-status="${escapeAttr(delib.status)}" data-target-wave="${escapeAttr(delib.targetWave)}" data-tft-priority="${escapeAttr(delib.tftPriority ?? '')}">
             <div class="rev-attachment-head">
               <strong>${escapeHtml(att.revisedRef)}</strong>
               <span class="rev-change-badge" data-change-type="${escapeAttr(att.changeType)}">${escapeHtml(label)}</span>
@@ -929,7 +927,7 @@ export function buildBylawsRevisionFullHtml(
   </section>`;
 
   const bodyHtml = `
-  <article class="document-article bylaws-document bylaws-revision-page bylaws-revision-full-page" data-document-category="규약 개정안 전문 시안" data-skip-auto-toc="true">
+  <article class="document-article bylaws-document bylaws-revision-page bylaws-revision-full-page" data-document-category="규약 개정안 전문 시안" data-skip-auto-toc="true" data-revision-data-src="${escapeAttr(revisionDataHref)}">
     ${renderUnlistedBanner(
       '미등재 검토·심의 시안 · noindex',
       '이 페이지는 규약 개정 TFT·정기 운영위원회 다회차 심의용 <strong>개정안 전문 시안</strong>이며, 포털 메뉴·<code>sitemap.xml</code> 및 공개 규약 화면에서는 링크되지 않습니다.',
@@ -987,7 +985,7 @@ export function buildBylawsRevisionFullHtml(
       </aside>
 
       <div class="bylaws-content" id="rev-full-content" data-copy-body>
-        <section class="bylaw-preamble" id="preamble" tabindex="-1" data-rev-item="true" data-delib-id="preamble" data-chapter-id="preamble" data-change-type="${escapeAttr(doc.preamble.changeType)}" data-delib-status="${escapeAttr(preambleEntry.deliberation.status)}" data-target-wave="${escapeAttr(preambleEntry.deliberation.targetWave)}" data-tft-priority="${escapeAttr(preambleEntry.deliberation.tftPriority ?? '')}" data-search="${escapeAttr(buildSearchText(preambleEntry))}">
+        <section class="bylaw-preamble" id="preamble" tabindex="-1" data-rev-item="true" data-delib-id="preamble" data-chapter-id="preamble" data-change-type="${escapeAttr(doc.preamble.changeType)}" data-delib-status="${escapeAttr(preambleEntry.deliberation.status)}" data-target-wave="${escapeAttr(preambleEntry.deliberation.targetWave)}" data-tft-priority="${escapeAttr(preambleEntry.deliberation.tftPriority ?? '')}">
           <div class="bylaw-preamble-meta">
             <h2>${escapeHtml(doc.preamble.label)}</h2>
             <div class="rev-article-tools">
@@ -1021,7 +1019,6 @@ export function buildBylawsRevisionFullHtml(
         </div>
       </div>
     </div>
-    ${serializeEmbeddedRevisionJson(doc)}
   </article>
   ${renderDocumentToolsWidget()}`;
 

@@ -149,6 +149,7 @@ export function renderStudyGuideHtml(params: {
   const baseUrl = (params.baseUrl ?? SITE_BASE_URL).replace(/\/+$/, '');
   const prefix = computePrefixForRoute(manifest.route);
   const studyCssHref = assetHref(prefix, 'study-guide.css', assets);
+  const portalCoreHref = assetHref(prefix, 'portal-core.js', assets);
   const studyJsHref = assetHref(prefix, 'study-guide.js', assets);
 
   const parentHref = parentDoc
@@ -351,6 +352,7 @@ ${item.bodyHtml.trim()}
   </div>
 
   <script type="application/json" id="study-guide-config">${escapeJsonForScript(configPayload)}</script>
+  <script src="${escapeAttr(portalCoreHref)}" defer></script>
   <script src="${escapeAttr(studyJsHref)}" defer></script>
 </body>
 </html>

@@ -1235,12 +1235,32 @@ test('페이지별 CSS 슬라이스, 조건부 폰트, 데이터 스크립트 �
     assert.match(bylawsFullHtml, /assets\/bylaws\.css\?v=[0-9a-f]{12}/);
     assert.match(bylawsFullHtml, /assets\/document-tools\.css\?v=[0-9a-f]{12}/);
     assert.match(bylawsFullHtml, /assets\/font-maruburi\.css\?v=[0-9a-f]{12}/);
+    assert.match(bylawsFullHtml, /assets\/portal-core\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    assert.ok(!bylawsFullHtml.includes('data-search="'));
     assert.ok(bylawsFullHtml.includes('hangeul.pstatic.net'));
     assert.ok(!bylawsFullHtml.includes('fonts.googleapis.com'));
 
     const bylawsRevFullHtml = await readBuilt('union/bylaws-revision-full.html');
     assert.match(bylawsRevFullHtml, /assets\/bylaws-review\.css\?v=[0-9a-f]{12}/);
     assert.match(bylawsRevFullHtml, /assets\/font-maruburi\.css\?v=[0-9a-f]{12}/);
+    assert.match(bylawsRevFullHtml, /data-revision-data-src="bylaws-revision-data\.js\?v=[0-9a-f]{12}"/);
+    assert.ok(!bylawsRevFullHtml.includes('id="bylaws-revision-data"'));
+    assert.ok(!bylawsRevFullHtml.includes('data-search="'));
+
+    const revDataJs = await readBuilt('union/bylaws-revision-data.js');
+    assert.ok(revDataJs.startsWith('window.__UNION_BYLAWS_REVISION_DATA__='));
+
+    // Candidate 06: scroll-driven progress CSS, below-the-fold content-visibility, and shared portal-core
+    const studyGuideCss = await readBuilt('assets/study-guide.css');
+    assert.match(studyGuideCss, /animation-timeline:\s*scroll\(\)/);
+    assert.match(studyGuideCss, /content-visibility:\s*auto/);
+    const bylawsCssOut = await readBuilt('assets/bylaws.css');
+    assert.match(bylawsCssOut, /content-visibility:\s*auto/);
+    const studyGuideJs = await readBuilt('assets/study-guide.js');
+    assert.ok(!studyGuideJs.includes('offsetParent'));
+    assert.ok(studyGuideJs.includes('UnionPortalCore'));
+    const docToolsJs = await readBuilt('assets/document-tools.js');
+    assert.ok(docToolsJs.includes('UnionPortalCore'));
 
     // Every emitted CSS file is minified smaller than source and has balanced braces
     const builtAssetsDir = path.join(siteDir, 'assets');

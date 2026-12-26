@@ -18,7 +18,10 @@
     'wave-2': '2차 상정(차차기 대의원대회)',
   };
 
+  var core = window.UnionPortalCore;
+
   function escHtml(value) {
+    if (core) return core.escapeHtml(value);
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
       return {
         '&': '&amp;',
@@ -43,10 +46,8 @@
   }
 
   function normalizeText(value) {
-    return String(value || '')
-      .toLowerCase()
-      .replace(/\s+/g, ' ')
-      .trim();
+    return (core ? core.normalizeText(value) : String(value || '').replace(/\s+/g, ' ').trim())
+      .toLowerCase();
   }
 
   function buildSearchTokens(rawQuery) {
@@ -175,6 +176,10 @@
   }
 
   function bindImeSafeSearch(form, input, clearBtn, onApply) {
+    if (core) {
+      core.bindImeSafeSearch({ form: form, input: input, clearBtn: clearBtn, onApply: onApply });
+      return;
+    }
     if (!form || !input) return;
 
     function syncClearBtn() {
@@ -391,6 +396,10 @@
       return Object.keys(overrides.items).length;
     }
 
+    function dirtyIds() {
+      return Object.keys(overrides.items);
+    }
+
     function buildMergedDocument() {
       var merged = cloneJson(doc);
       if (merged.preamble) {
@@ -424,14 +433,68 @@
       setOverride: setOverride,
       clearAll: clearAll,
       dirtyCount: dirtyCount,
+      dirtyIds: dirtyIds,
       buildMergedDocument: buildMergedDocument,
     };
   }
 
+  function hasStoredOverrides() {
+    try {
+      var raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return false;
+      var parsed = JSON.parse(raw);
+      return Boolean(parsed && parsed.items && Object.keys(parsed.items).length > 0);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  var cachedRevisionDocPromise = null;
+  function loadRevisionDoc(page) {
+    if (window.__UNION_BYLAWS_REVISION_DATA__) {
+      return Promise.resolve(window.__UNION_BYLAWS_REVISION_DATA__);
+    }
+    var inlineDataEl = document.getElementById('bylaws-revision-data');
+    if (inlineDataEl && inlineDataEl.textContent) {
+      try {
+        window.__UNION_BYLAWS_REVISION_DATA__ = JSON.parse(inlineDataEl.textContent);
+        return Promise.resolve(window.__UNION_BYLAWS_REVISION_DATA__);
+      } catch (_e) {
+        // fall through to external data script
+      }
+    }
+    if (cachedRevisionDocPromise) return cachedRevisionDocPromise;
+    var dataSrc = page && page.getAttribute('data-revision-data-src');
+    if (!dataSrc) return Promise.resolve({});
+    cachedRevisionDocPromise = new Promise(function (resolve, reject) {
+      var script = document.createElement('script');
+      script.src = dataSrc;
+      script.async = true;
+      script.onload = function () {
+        resolve(window.__UNION_BYLAWS_REVISION_DATA__ || {});
+      };
+      script.onerror = function () {
+        cachedRevisionDocPromise = null;
+        reject(new Error('개정안 원문 데이터(' + dataSrc + ')를 불러오지 못했습니다.'));
+      };
+      document.head.appendChild(script);
+    });
+    return cachedRevisionDocPromise;
+  }
+
   function initRevisionSuitePage(page, mode) {
-    var dataEl = document.getElementById('bylaws-revision-data');
-    var doc = dataEl ? JSON.parse(dataEl.textContent || '{}') : {};
-    var store = createDeliberationStore(doc);
+    var store = null;
+    var storePromise = null;
+    function ensureStoreLoaded() {
+      if (store) return Promise.resolve(store);
+      if (!storePromise) {
+        storePromise = loadRevisionDoc(page).then(function (doc) {
+          store = createDeliberationStore(doc);
+          return store;
+        });
+      }
+      return storePromise;
+    }
 
     var isDiff = mode === 'diff';
     var containerEl = document.getElementById(
@@ -583,7 +646,18 @@
         .toLowerCase();
     }
 
+    var itemSearchCache = new WeakMap();
+    function getItemSearchText(item) {
+      var cached = itemSearchCache.get(item);
+      if (cached !== undefined) return cached;
+      var attr = item.getAttribute('data-search');
+      cached = normalizeText(attr || item.textContent || '');
+      itemSearchCache.set(item, cached);
+      return cached;
+    }
+
     function syncItemUi(id) {
+      if (!store) return;
       var baseEntry = store.getBase(id);
       if (!baseEntry) return;
       var delib = store.getDelib(id);
@@ -592,7 +666,7 @@
 
       itemEl.setAttribute('data-delib-status', delib.status);
       itemEl.setAttribute('data-target-wave', delib.targetWave);
-      itemEl.setAttribute('data-search', buildDynamicSearchText(baseEntry, delib));
+      itemSearchCache.set(itemEl, buildDynamicSearchText(baseEntry, delib));
 
       var statusBadge = itemEl.querySelector('[data-status-badge-for="' + id + '"]');
       if (statusBadge) {
@@ -639,9 +713,23 @@
         activeLinesEl.innerHTML = renderLinesHtml(activeLines);
       }
 
+      var showInitialDetails = isKeepCurrent || hasCustomWorking;
       var initialDetails = itemEl.querySelector('[data-initial-details-for="' + id + '"]');
-      if (initialDetails) {
-        initialDetails.hidden = !(isKeepCurrent || hasCustomWorking);
+      if (showInitialDetails) {
+        if (!initialDetails && activeLinesEl && activeLinesEl.parentNode) {
+          initialDetails = document.createElement('details');
+          initialDetails.className = 'rev-initial-draft-details';
+          initialDetails.setAttribute('data-initial-details-for', id);
+          initialDetails.innerHTML =
+            '<summary class="rev-initial-draft-summary">초기 검토 시안(기준안) 원문 대조</summary>' +
+            '<div class="rev-initial-draft-body">' +
+            renderLinesHtml(baseEntry.revisedLines) +
+            '</div>';
+          activeLinesEl.insertAdjacentElement('afterend', initialDetails);
+        }
+        if (initialDetails) initialDetails.hidden = false;
+      } else if (initialDetails) {
+        initialDetails.hidden = true;
       }
 
       var toggleBtn = itemEl.querySelector('[data-delib-toggle="' + id + '"]');
@@ -831,7 +919,7 @@
       );
     }
 
-    function itemMatches(item) {
+    function itemMatches(item, tokens) {
       if (state.pinnedEditId && item.getAttribute('data-delib-id') === state.pinnedEditId) {
         return true;
       }
@@ -839,8 +927,6 @@
       var delibStatus = item.getAttribute('data-delib-status') || 'pending';
       var wave = item.getAttribute('data-target-wave') || 'unassigned';
       var prio = item.getAttribute('data-tft-priority') || '';
-      var haystack = item.getAttribute('data-search') || '';
-      var tokens = buildSearchTokens(input ? input.value : '');
 
       if (state.preset === 'agenda') {
         if (delibStatus !== 'scheduled' && delibStatus !== 'discussing') {
@@ -868,15 +954,17 @@
         }
       }
 
-      return matchesTokens(haystack, tokens);
+      if (!tokens.length) return true;
+      return matchesTokens(getItemSearchText(item), tokens);
     }
 
     function applyFilters() {
       refreshFilterChipsActive();
+      var tokens = buildSearchTokens(input ? input.value : '');
       var visibleTotal = 0;
 
       items.forEach(function (item) {
-        var show = itemMatches(item);
+        var show = itemMatches(item, tokens);
         item.hidden = !show;
         if (show) visibleTotal += 1;
       });
@@ -928,10 +1016,27 @@
       }
     }
 
-    // Initial sync with any existing localStorage edits
-    store.order.forEach(syncItemUi);
-    syncStudioSummaryUi();
-    applyFilters();
+    // Only hydrate local overrides when the user actually has saved edits in localStorage.
+    // On clean read-only visits, SSR HTML is already exact -> 0 DOM rewrites and 0 data fetches!
+    if (hasStoredOverrides()) {
+      ensureStoreLoaded()
+        .then(function (loadedStore) {
+          loadedStore.dirtyIds().forEach(syncItemUi);
+          syncStudioSummaryUi();
+        })
+        .catch(function (err) {
+          setStudioStatus(err && err.message ? err.message : '심의 데이터를 불러오지 못했습니다.', true);
+        });
+    }
+
+    var sessionDrawer = document.getElementById('delib-session-drawer');
+    if (sessionDrawer) {
+      sessionDrawer.addEventListener('toggle', function () {
+        if (sessionDrawer.open) {
+          ensureStoreLoaded().catch(function () {});
+        }
+      });
+    }
 
     // Preset / filter button wiring
     Array.prototype.forEach.call(
@@ -1014,7 +1119,21 @@
         toggleBtn.setAttribute('aria-expanded', opening ? 'true' : 'false');
         if (opening) {
           state.pinnedEditId = id;
-          renderEditorInto(id);
+          if (store) {
+            renderEditorInto(id);
+          } else {
+            host.innerHTML = '<p class="rev-editor-loading">심의 편집기를 불러오는 중...</p>';
+            ensureStoreLoaded()
+              .then(function () {
+                if (!host.hidden) renderEditorInto(id);
+              })
+              .catch(function (err) {
+                host.innerHTML =
+                  '<p class="rev-editor-error" role="alert">' +
+                  escHtml(err && err.message ? err.message : '편집기 데이터를 불러오지 못했습니다.') +
+                  '</p>';
+              });
+          }
         } else if (state.pinnedEditId === id) {
           state.pinnedEditId = null;
           applyFilters();
@@ -1028,15 +1147,21 @@
         var itemId = itemWrap ? itemWrap.getAttribute('data-delib-id') : '';
         var idx = Number(deleteLogBtn.getAttribute('data-delete-log-index'));
         if (!itemId || Number.isNaN(idx)) return;
-        store.setOverride(itemId, function (cur) {
-          var nextLogs = (cur.meetingLogs || []).slice();
-          nextLogs.splice(idx, 1);
-          cur.meetingLogs = nextLogs;
-          return cur;
-        });
-        syncItemUi(itemId);
-        syncStudioSummaryUi();
-        setStudioStatus('회의 기록 1건을 삭제했습니다.', false);
+        ensureStoreLoaded()
+          .then(function (loadedStore) {
+            loadedStore.setOverride(itemId, function (cur) {
+              var nextLogs = (cur.meetingLogs || []).slice();
+              nextLogs.splice(idx, 1);
+              cur.meetingLogs = nextLogs;
+              return cur;
+            });
+            syncItemUi(itemId);
+            syncStudioSummaryUi();
+            setStudioStatus('회의 기록 1건을 삭제했습니다.', false);
+          })
+          .catch(function (err) {
+            setStudioStatus(err && err.message ? err.message : '심의 데이터를 불러오지 못했습니다.', true);
+          });
         return;
       }
 
@@ -1199,31 +1324,37 @@
 
     // Batch queue & export helpers
     function queuePendingByPriority(allowedSet, label) {
-      var changed = 0;
-      store.order.forEach(function (id) {
-        var delib = store.getDelib(id);
-        if (
-          delib.status === 'pending' &&
-          delib.tftPriority &&
-          allowedSet[delib.tftPriority]
-        ) {
-          store.setOverride(id, function (cur) {
-            cur.status = 'scheduled';
-            return cur;
+      ensureStoreLoaded()
+        .then(function (loadedStore) {
+          var changed = 0;
+          loadedStore.order.forEach(function (id) {
+            var delib = loadedStore.getDelib(id);
+            if (
+              delib.status === 'pending' &&
+              delib.tftPriority &&
+              allowedSet[delib.tftPriority]
+            ) {
+              loadedStore.setOverride(id, function (cur) {
+                cur.status = 'scheduled';
+                return cur;
+              });
+              syncItemUi(id);
+              changed += 1;
+            }
           });
-          syncItemUi(id);
-          changed += 1;
-        }
-      });
-      syncStudioSummaryUi();
-      state.preset = 'agenda';
-      state.delibStatus = 'all';
-      state.pinnedEditId = null;
-      applyFilters();
-      setStudioStatus(
-        label + ' ' + changed + '건을 [차기 의제]로 지정하고 차기 회의 안건지 보기로 전환했습니다.',
-        false,
-      );
+          syncStudioSummaryUi();
+          state.preset = 'agenda';
+          state.delibStatus = 'all';
+          state.pinnedEditId = null;
+          applyFilters();
+          setStudioStatus(
+            label + ' ' + changed + '건을 [차기 의제]로 지정하고 차기 회의 안건지 보기로 전환했습니다.',
+            false,
+          );
+        })
+        .catch(function (err) {
+          setStudioStatus(err && err.message ? err.message : '심의 데이터를 불러오지 못했습니다.', true);
+        });
     }
 
     var queueP1Btn = document.getElementById('delib-queue-p1');
@@ -1257,119 +1388,146 @@
     var downloadJsonBtn = document.getElementById('delib-download-json');
     if (downloadJsonBtn) {
       downloadJsonBtn.addEventListener('click', function () {
-        var jsonText =
-          JSON.stringify(store.buildMergedDocument(), null, 2) + '\n';
-        downloadTextFile(
-          'bylaws-revision.json',
-          'application/json;charset=utf-8',
-          jsonText,
-        );
-        setStudioStatus(
-          '정본 반영용 bylaws-revision.json 파일을 다운로드했습니다. (_source/union/bylaws-revision.json 에 덮어써 커밋하세요)',
-          false,
-        );
+        ensureStoreLoaded()
+          .then(function (loadedStore) {
+            var jsonText =
+              JSON.stringify(loadedStore.buildMergedDocument(), null, 2) + '\n';
+            downloadTextFile(
+              'bylaws-revision.json',
+              'application/json;charset=utf-8',
+              jsonText,
+            );
+            setStudioStatus(
+              '정본 반영용 bylaws-revision.json 파일을 다운로드했습니다. (_source/union/bylaws-revision.json 에 덮어써 커밋하세요)',
+              false,
+            );
+          })
+          .catch(function (err) {
+            setStudioStatus(err && err.message ? err.message : '심의 데이터를 불러오지 못했습니다.', true);
+          });
       });
     }
 
     var copyJsonBtn = document.getElementById('delib-copy-json');
     if (copyJsonBtn) {
       copyJsonBtn.addEventListener('click', function () {
-        var jsonText =
-          JSON.stringify(store.buildMergedDocument(), null, 2) + '\n';
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(jsonText).then(
-            function () {
-              setStudioStatus('전체 정본 bylaws-revision.json 을 클립보드에 복사했습니다.', false);
-            },
-            function () {
-              setStudioStatus('클립보드 복사에 실패했습니다. [정본 JSON 다운로드]를 이용해 주세요.', true);
-            },
-          );
-        }
+        ensureStoreLoaded()
+          .then(function (loadedStore) {
+            var jsonText =
+              JSON.stringify(loadedStore.buildMergedDocument(), null, 2) + '\n';
+            var copyPromise = core
+              ? core.copyText(jsonText)
+              : navigator.clipboard && navigator.clipboard.writeText
+                ? navigator.clipboard.writeText(jsonText).then(function () { return true; }, function () { return false; })
+                : Promise.resolve(false);
+            copyPromise.then(function (ok) {
+              if (ok) {
+                setStudioStatus('전체 정본 bylaws-revision.json 을 클립보드에 복사했습니다.', false);
+              } else {
+                setStudioStatus('클립보드 복사에 실패했습니다. [정본 JSON 다운로드]를 이용해 주세요.', true);
+              }
+            });
+          })
+          .catch(function (err) {
+            setStudioStatus(err && err.message ? err.message : '심의 데이터를 불러오지 못했습니다.', true);
+          });
       });
     }
 
     var downloadMdBtn = document.getElementById('delib-download-md');
     if (downloadMdBtn) {
       downloadMdBtn.addEventListener('click', function () {
-        var visibleIds = items
-          .filter(function (el) {
-            return !el.hidden;
-          })
-          .map(function (el) {
-            return el.getAttribute('data-delib-id');
-          })
-          .filter(Boolean);
+        ensureStoreLoaded()
+          .then(function (loadedStore) {
+            var visibleIds = items
+              .filter(function (el) {
+                return !el.hidden;
+              })
+              .map(function (el) {
+                return el.getAttribute('data-delib-id');
+              })
+              .filter(Boolean);
 
-        var lines = [
-          '# 규약 개정 심의 회의자료 (' + todayIso() + ')',
-          '',
-          '- 대상 건수: ' + visibleIds.length + '건',
-          '',
-        ];
-        visibleIds.forEach(function (id) {
-          var base = store.getBase(id);
-          var delib = store.getDelib(id);
-          if (!base) return;
-          var activeLines =
-            delib.status === 'confirmed_current'
-              ? base.currentLines
-              : delib.workingLines && delib.workingLines.length
-                ? delib.workingLines
-                : base.revisedLines;
-          lines.push('## ' + base.revisedRef + ' [' + (STATUS_LABELS[delib.status] || delib.status) + ']');
-          if (delib.targetWave && delib.targetWave !== 'unassigned') {
-            lines.push('- 상정 차수: ' + (WAVE_LABELS[delib.targetWave] || delib.targetWave));
-          }
-          lines.push('- 현행: ' + base.currentLines.join(' / '));
-          lines.push('- 심의안: ' + activeLines.join(' / '));
-          if (delib.meetingLogs && delib.meetingLogs.length) {
-            lines.push('- 회의 기록:');
-            delib.meetingLogs.forEach(function (l) {
-              lines.push(
-                '  - [' +
-                  l.date +
-                  ' ' +
-                  l.meetingTitle +
-                  ' / ' +
-                  l.speakerRole +
-                  '] ' +
-                  [l.summary, l.decision ? '결정: ' + l.decision : '']
-                    .filter(Boolean)
-                    .join(' · '),
-              );
+            var lines = [
+              '# 규약 개정 심의 회의자료 (' + todayIso() + ')',
+              '',
+              '- 대상 건수: ' + visibleIds.length + '건',
+              '',
+            ];
+            visibleIds.forEach(function (id) {
+              var base = loadedStore.getBase(id);
+              var delib = loadedStore.getDelib(id);
+              if (!base) return;
+              var activeLines =
+                delib.status === 'confirmed_current'
+                  ? base.currentLines
+                  : delib.workingLines && delib.workingLines.length
+                    ? delib.workingLines
+                    : base.revisedLines;
+              lines.push('## ' + base.revisedRef + ' [' + (STATUS_LABELS[delib.status] || delib.status) + ']');
+              if (delib.targetWave && delib.targetWave !== 'unassigned') {
+                lines.push('- 상정 차수: ' + (WAVE_LABELS[delib.targetWave] || delib.targetWave));
+              }
+              lines.push('- 현행: ' + base.currentLines.join(' / '));
+              lines.push('- 심의안: ' + activeLines.join(' / '));
+              if (delib.meetingLogs && delib.meetingLogs.length) {
+                lines.push('- 회의 기록:');
+                delib.meetingLogs.forEach(function (l) {
+                  lines.push(
+                    '  - [' +
+                      l.date +
+                      ' ' +
+                      l.meetingTitle +
+                      ' / ' +
+                      l.speakerRole +
+                      '] ' +
+                      [l.summary, l.decision ? '결정: ' + l.decision : '']
+                        .filter(Boolean)
+                        .join(' · '),
+                  );
+                });
+              }
+              lines.push('');
             });
-          }
-          lines.push('');
-        });
-        downloadTextFile(
-          'bylaws-deliberation-packet.md',
-          'text/markdown;charset=utf-8',
-          lines.join('\n'),
-        );
-        setStudioStatus(
-          '현재 화면의 조문 ' + visibleIds.length + '건을 Markdown 회의자료로 다운로드했습니다.',
-          false,
-        );
+            downloadTextFile(
+              'bylaws-deliberation-packet.md',
+              'text/markdown;charset=utf-8',
+              lines.join('\n'),
+            );
+            setStudioStatus(
+              '현재 화면의 조문 ' + visibleIds.length + '건을 Markdown 회의자료로 다운로드했습니다.',
+              false,
+            );
+          })
+          .catch(function (err) {
+            setStudioStatus(err && err.message ? err.message : '심의 데이터를 불러오지 못했습니다.', true);
+          });
       });
     }
 
     var clearLocalBtn = document.getElementById('delib-clear-local');
     if (clearLocalBtn) {
       clearLocalBtn.addEventListener('click', function () {
-        state.pinnedEditId = null;
-        store.clearAll();
-        store.order.forEach(syncItemUi);
-        syncStudioSummaryUi();
-        Array.prototype.forEach.call(
-          containerEl.querySelectorAll('.rev-delib-editor:not([hidden])'),
-          function (host) {
-            var hid = host.id.replace('delib-editor-', '');
-            if (hid) renderEditorInto(hid);
-          },
-        );
-        applyFilters();
-        setStudioStatus('브라우저 임시 변경사항을 모두 초기화하고 Git 정본 상태로 되돌렸습니다.', false);
+        ensureStoreLoaded()
+          .then(function (loadedStore) {
+            var previouslyDirty = loadedStore.dirtyIds();
+            state.pinnedEditId = null;
+            loadedStore.clearAll();
+            previouslyDirty.forEach(syncItemUi);
+            syncStudioSummaryUi();
+            Array.prototype.forEach.call(
+              containerEl.querySelectorAll('.rev-delib-editor:not([hidden])'),
+              function (host) {
+                var hid = host.id.replace('delib-editor-', '');
+                if (hid) renderEditorInto(hid);
+              },
+            );
+            applyFilters();
+            setStudioStatus('브라우저 임시 변경사항을 모두 초기화하고 Git 정본 상태로 되돌렸습니다.', false);
+          })
+          .catch(function (err) {
+            setStudioStatus(err && err.message ? err.message : '심의 데이터를 불러오지 못했습니다.', true);
+          });
       });
     }
 
@@ -1396,7 +1554,12 @@
         var cid = btn.getAttribute('data-rev-copy-id') || '';
         var cref = btn.getAttribute('data-rev-copy-ref') || cid;
         var url = window.location.origin + window.location.pathname + '#' + cid;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
+        if (core) {
+          core.copyText(url).then(function (ok) {
+            if (!copyStatus) return;
+            copyStatus.textContent = ok ? cref + ' 링크를 복사했습니다.' : cref + ' 주소: #' + cid;
+          });
+        } else if (navigator.clipboard && navigator.clipboard.writeText) {
           navigator.clipboard.writeText(url).then(
             function () {
               if (copyStatus) copyStatus.textContent = cref + ' 링크를 복사했습니다.';

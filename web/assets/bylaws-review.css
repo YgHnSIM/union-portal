@@ -674,6 +674,13 @@
     scroll-margin-top: 5rem;
   }
 
+  @media screen {
+    .rev-diff-list > .rev-diff-group:nth-of-type(n+3) {
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 900px;
+    }
+  }
+
   .rev-diff-group-title {
     font-size: 1.12rem;
     font-weight: 800;

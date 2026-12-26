@@ -1,11 +1,12 @@
 (function () {
+  const core = window.UnionPortalCore;
   const scaleStep = 0.1;
   const minScale = 0.8;
   const maxScale = 1.5;
   const scaleStorageKey = 'workplace-document-font-scale';
 
   function normalizeText(value) {
-    return String(value || '').replace(/\s+/g, ' ').trim();
+    return core ? core.normalizeText(value) : String(value || '').replace(/\s+/g, ' ').trim();
   }
 
   function clampScale(value) {
@@ -70,40 +71,17 @@
     announce(`글자 크기 ${Math.round(currentScale * 100)}%`);
   }
 
-  function fallbackCopy(text) {
-    const textarea = document.createElement('textarea');
-    const activeElement = document.activeElement;
-    let copied = false;
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.cssText = 'position:fixed;left:-9999px;top:0;';
-    document.body.appendChild(textarea);
-    try {
-      textarea.focus();
-      textarea.select();
-      copied = document.execCommand('copy') === true;
-    } catch (error) {
-      copied = false;
-    } finally {
-      textarea.remove();
-      if (activeElement instanceof HTMLElement) activeElement.focus({ preventScroll: true });
-    }
-    return copied;
-  }
-
   function copyText(text, successMessage, failureMessage) {
-    const finishWithFallback = () => {
-      const copied = fallbackCopy(text);
-      announce(copied ? successMessage : failureMessage, !copied);
-    };
-    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(
-        () => announce(successMessage),
-        finishWithFallback,
-      );
+    const onDone = (copied) => announce(copied ? successMessage : failureMessage, !copied);
+    if (core) {
+      core.copyText(text).then(onDone);
       return;
     }
-    finishWithFallback();
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => onDone(true), () => onDone(false));
+      return;
+    }
+    onDone(false);
   }
 
   function documentArticle() {
@@ -142,7 +120,9 @@
   }
 
   function preferredScrollBehavior() {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+    return core
+      ? core.preferredScrollBehavior()
+      : (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
   }
 
   function setupDocumentTools() {
@@ -299,10 +279,17 @@
         });
       });
 
-      const update = () => setOverflowState(container);
-      container.addEventListener('scroll', update, { passive: true });
-      if (window.ResizeObserver) new ResizeObserver(update).observe(container);
-      window.requestAnimationFrame(update);
+      let rafId = 0;
+      const update = () => {
+        rafId = 0;
+        setOverflowState(container);
+      };
+      const scheduleUpdate = () => {
+        if (!rafId) rafId = window.requestAnimationFrame(update);
+      };
+      container.addEventListener('scroll', scheduleUpdate, { passive: true });
+      if (window.ResizeObserver) new ResizeObserver(scheduleUpdate).observe(container);
+      scheduleUpdate();
     });
   }
 
@@ -407,18 +394,25 @@
     const body = article.querySelector('[data-copy-body]');
     const headings = body ? Array.from(body.querySelectorAll('h2, h3')).filter((heading) => heading.id) : [];
     const links = Array.from(toc.querySelectorAll('a[href^="#"]'));
+    const linkById = new Map();
+    links.forEach((link) => {
+      const href = link.getAttribute('href') || '';
+      if (href.startsWith('#')) linkById.set(href.slice(1), link);
+    });
+    let activeId = '';
     const setActive = (id) => {
-      links.forEach((link) => {
-        const current = link.getAttribute('href') === `#${id}`;
-        link.classList.toggle('is-current', current);
-        if (current) link.setAttribute('aria-current', 'location');
-        else link.removeAttribute('aria-current');
-      });
-    };
-    const updateFromScroll = () => {
-      const threshold = window.scrollY + 160;
-      const current = headings.filter((heading) => heading.offsetTop <= threshold).at(-1) || headings[0];
-      if (current) setActive(current.id);
+      if (!id || id === activeId) return;
+      const prev = activeId ? linkById.get(activeId) : null;
+      if (prev) {
+        prev.classList.remove('is-current');
+        prev.removeAttribute('aria-current');
+      }
+      const next = linkById.get(id);
+      if (next) {
+        next.classList.add('is-current');
+        next.setAttribute('aria-current', 'location');
+      }
+      activeId = id;
     };
     if (window.IntersectionObserver) {
       const observer = new IntersectionObserver((entries) => {
@@ -427,9 +421,21 @@
         if (visible) setActive(visible.target.id);
       }, { rootMargin: '-15% 0px -68% 0px', threshold: [0, 1] });
       headings.forEach((heading) => observer.observe(heading));
+      if (headings[0]) setActive(headings[0].id);
+    } else {
+      let scrollRaf = 0;
+      const updateFromScroll = () => {
+        scrollRaf = 0;
+        const threshold = window.scrollY + 160;
+        const current = headings.filter((heading) => heading.offsetTop <= threshold).at(-1) || headings[0];
+        if (current) setActive(current.id);
+      };
+      const scheduleScroll = () => {
+        if (!scrollRaf) scrollRaf = window.requestAnimationFrame(updateFromScroll);
+      };
+      window.addEventListener('scroll', scheduleScroll, { passive: true });
+      updateFromScroll();
     }
-    window.addEventListener('scroll', updateFromScroll, { passive: true });
-    updateFromScroll();
   }
 
   function announceInline(container, message, isError) {
@@ -450,18 +456,16 @@
       const action = button.dataset.inlineAction;
       const shareData = { title: document.title, url: window.location.href };
       const copyWithInline = (text, successMessage, failureMessage) => {
-        const finishWithFallback = () => {
-          const copied = fallbackCopy(text);
-          announceInline(bar, copied ? successMessage : failureMessage, !copied);
-        };
-        if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(text).then(
-            () => announceInline(bar, successMessage, false),
-            finishWithFallback,
-          );
+        const onDone = (copied) => announceInline(bar, copied ? successMessage : failureMessage, !copied);
+        if (core) {
+          core.copyText(text).then(onDone);
           return;
         }
-        finishWithFallback();
+        if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => onDone(true), () => onDone(false));
+          return;
+        }
+        onDone(false);
       };
 
       if (action === 'copy-link') {

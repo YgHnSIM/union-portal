@@ -19,12 +19,23 @@
   const tocNav = document.getElementById('bylaws-toc-nav');
   const tocLinks = tocNav ? Array.from(tocNav.querySelectorAll('a[href^="#"]')) : [];
 
+  const core = window.UnionPortalCore;
   const totalArticles = articles.length;
   const defaultSummary = summaryEl ? summaryEl.textContent : `전체 ${totalArticles}개 조항`;
   let activeTopic = 'all';
+  const searchCache = new WeakMap();
 
   function normalize(str) {
-    return String(str || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    return (core ? core.normalizeText(str) : String(str || '').replace(/\s+/g, ' ').trim()).toLowerCase();
+  }
+
+  function getSearchText(el) {
+    let cached = searchCache.get(el);
+    if (cached === undefined) {
+      cached = normalize(el.dataset.search || el.textContent);
+      searchCache.set(el, cached);
+    }
+    return cached;
   }
 
   function clearMarks(root) {
@@ -112,8 +123,7 @@
     let matchedCount = 0;
     articles.forEach((art) => {
       const topicOk = activeTopic === 'all' || art.dataset.topic === activeTopic;
-      const searchText = normalize(art.dataset.search || art.textContent);
-      const queryOk = matchesTokens(searchText, tokens);
+      const queryOk = !tokens.length || matchesTokens(getSearchText(art), tokens);
       const show = topicOk && queryOk;
       art.hidden = !show;
       if (show) {
@@ -126,7 +136,7 @@
     let matchedAttachments = 0;
     attachments.forEach((att) => {
       const topicOk = activeTopic === 'all' || activeTopic === 'addenda';
-      const queryOk = matchesTokens(normalize(att.dataset.search || att.textContent), tokens);
+      const queryOk = !tokens.length || matchesTokens(getSearchText(att), tokens);
       const show = topicOk && queryOk;
       att.hidden = !show;
       if (show) {
@@ -138,7 +148,7 @@
     // Preamble visibility
     if (preamble) {
       const topicOk = activeTopic === 'all' || activeTopic === 'general-org';
-      const queryOk = !tokens.length || matchesTokens(normalize(preamble.textContent), tokens);
+      const queryOk = !tokens.length || matchesTokens(getSearchText(preamble), tokens);
       preamble.hidden = isFiltering && !(topicOk && queryOk);
       if (!preamble.hidden && tokens.length) highlightElement(preamble, tokens);
     }
@@ -184,40 +194,38 @@
     applyFilter();
   }
 
-  if (input) {
-    input.addEventListener('input', applyFilter);
-    // IME-safe Enter handling for Korean search input (Chrome/Firefox/Safari)
-    input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        if (event.isComposing || event.keyCode === 229) {
-          return;
-        }
+  if (core && input) {
+    core.bindImeSafeSearch({
+      form,
+      input,
+      clearBtn,
+      onApply: applyFilter,
+      onEnter: () => {
         applyFilter();
         const firstVisible = articles.find((a) => !a.hidden);
         if (firstVisible) {
           firstVisible.scrollIntoView({
             block: 'start',
-            behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+            behavior: core.preferredScrollBehavior(),
           });
         }
-      }
+      },
     });
-  }
-
-  if (form) {
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      applyFilter();
-    });
-  }
-
-  if (clearBtn && input) {
-    clearBtn.addEventListener('click', () => {
-      input.value = '';
-      applyFilter();
-      input.focus();
-    });
+  } else if (input) {
+    input.addEventListener('input', applyFilter);
+    if (form) {
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        applyFilter();
+      });
+    }
+    if (clearBtn) {
+      clearBtn.addEventListener('click', () => {
+        input.value = '';
+        applyFilter();
+        input.focus();
+      });
+    }
   }
 
   if (resetBtn) {
@@ -249,24 +257,6 @@
     }, 3200);
   }
 
-  function fallbackCopy(text) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
-    document.body.appendChild(ta);
-    let ok = false;
-    try {
-      ta.select();
-      ok = document.execCommand('copy') === true;
-    } catch (_) {
-      ok = false;
-    } finally {
-      ta.remove();
-    }
-    return ok;
-  }
-
   content.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-copy-anchor]');
     if (!btn) return;
@@ -287,10 +277,12 @@
       }
     };
 
-    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(url).then(() => onDone(true), () => onDone(fallbackCopy(url)));
+    if (core) {
+      core.copyText(url).then(onDone);
+    } else if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => onDone(true), () => onDone(false));
     } else {
-      onDone(fallbackCopy(url));
+      onDone(false);
     }
   });
 
@@ -340,7 +332,10 @@
         .map((id) => document.getElementById(id))
         .filter(Boolean);
 
+      let activeId = '';
       const setActive = (id) => {
+        if (!id || id === activeId) return;
+        activeId = id;
         tocLinks.forEach((link) => {
           const isActive = link.getAttribute('href') === `#${id}`;
           link.classList.toggle('target-current', isActive);

@@ -748,6 +748,13 @@
     padding: clamp(1rem, 2.2vw, 1.5rem);
   }
 
+  @media screen {
+    .bylaws-content > .bylaw-chapter:nth-of-type(n+3) {
+      content-visibility: auto;
+      contain-intrinsic-size: auto none auto 720px;
+    }
+  }
+
   .bylaw-chapter-head {
     display: flex;
     flex-wrap: wrap;

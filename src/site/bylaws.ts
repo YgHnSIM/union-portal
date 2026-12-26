@@ -694,7 +694,7 @@ function renderArticleParagraphHtml(para: BylawParagraph): string {
 function renderArticleHtml(art: BylawArticle): string {
   const paragraphsHtml = art.paragraphs.map(renderArticleParagraphHtml).join('\n');
   const displayTitle = `${art.label}(${art.title})`;
-  return `<article class="bylaw-article" id="${escapeAttr(art.id)}" tabindex="-1" data-article-id="${escapeAttr(art.id)}" data-topic="${escapeAttr(art.topicGroup)}" data-search="${escapeAttr(art.plainText)}">
+  return `<article class="bylaw-article" id="${escapeAttr(art.id)}" tabindex="-1" data-article-id="${escapeAttr(art.id)}" data-topic="${escapeAttr(art.topicGroup)}">
         <header class="bylaw-article-head">
           <h4 class="bylaw-article-title"><span class="bylaw-article-num">${escapeHtml(art.label)}</span><span class="bylaw-article-name">(${escapeHtml(art.title)})</span></h4>
           <button type="button" class="bylaw-anchor-btn no-print" data-copy-anchor="#${escapeAttr(art.id)}" aria-label="${escapeAttr(displayTitle)} 링크 복사" title="조항 링크 복사">
@@ -778,7 +778,7 @@ export function buildBylawsFullHtml(
           <ul class="bylaw-attachment-list">
             ${doc.addenda.attachments
               .map(
-                (att) => `<li class="bylaw-attachment-item" id="${escapeAttr(att.id)}" data-search="${escapeAttr(`${att.label} ${att.text}`)}">
+                (att) => `<li class="bylaw-attachment-item" id="${escapeAttr(att.id)}">
               <strong>${escapeHtml(att.label)}.</strong>
               <span>${escapeHtml(att.text)}</span>
             </li>`,

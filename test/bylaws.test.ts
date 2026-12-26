@@ -8,6 +8,7 @@ import {
 } from '../src/site/bylaws.js';
 import { buildBylawsLawHtml } from '../src/site/bylaws-law.js';
 import {
+  buildBylawsRevisionDataJs,
   buildBylawsRevisionDiffHtml,
   buildBylawsRevisionFullHtml,
 } from '../src/site/bylaws-revision.js';
@@ -303,16 +304,25 @@ test('다회차 심의 스키마·우선순위·초기시안 대비 회의수정
     assert.ok(html.includes('1차 상정(차기 대의원대회)'));
     assert.ok(html.includes('mom:202612'));
 
-    const match = html.match(
-      /<script type="application\/json" id="bylaws-revision-data">([\s\S]*?)<\/script>/,
-    );
-    assert.ok(match, '내장 JSON 스크립트 태그가 존재해야 합니다.');
-    const parsed = JSON.parse(
-      match[1]!
-        .replace(/\\u003c/g, '<')
-        .replace(/\\u003e/g, '>')
-        .replace(/\\u0026/g, '&'),
-    );
-    assert.equal(parsed.chapters.length, 12);
+    // Candidate 06: revision JSON is externalized to lazy data script, no inline JSON or data-search bloat
+    assert.ok(!html.includes('<script type="application/json" id="bylaws-revision-data">'));
+    assert.ok(!html.includes('data-search="'));
+    assert.match(html, /data-revision-data-src="bylaws-revision-data\.js/);
+
+    // Only the 1 article with workingLines emits rev-initial-draft-details (not all 66!)
+    const initialDetailsCount = (html.match(/class="rev-initial-draft-details"/g) ?? []).length;
+    assert.equal(initialDetailsCount, 1);
   }
+
+  // External data script safely serializes all 12 chapters
+  const dataJs = buildBylawsRevisionDataJs(cloned);
+  assert.ok(dataJs.startsWith('window.__UNION_BYLAWS_REVISION_DATA__='));
+  const jsonBody = dataJs.slice('window.__UNION_BYLAWS_REVISION_DATA__='.length).replace(/;\s*$/, '');
+  const parsed = JSON.parse(
+    jsonBody
+      .replace(/\\u003c/g, '<')
+      .replace(/\\u003e/g, '>')
+      .replace(/\\u0026/g, '&'),
+  );
+  assert.equal(parsed.chapters.length, 12);
 });

@@ -15,7 +15,9 @@ import {
   buildBylawsLawHtml,
 } from '../bylaws-law.js';
 import {
+  BYLAWS_REVISION_DATA_ROUTE,
   type BylawsRevisionDocument,
+  buildBylawsRevisionDataJs,
   buildBylawsRevisionDiffHtml,
   buildBylawsRevisionFullHtml,
 } from '../bylaws-revision.js';
@@ -27,6 +29,7 @@ import {
   renderPageShell,
   renderUnionEmblemSvg,
   renderUnionSubnav,
+  writeHashedSiteAsset,
 } from '../shell.js';
 import { writeOutFile } from '../site-context.js';
 import { renderUnitComparisonSvg } from '../svg-charts.js';
@@ -248,6 +251,12 @@ export function buildUnionPages(
   }
 
   if (bylawsRevisionDoc) {
+    writeHashedSiteAsset(
+      outDir,
+      BYLAWS_REVISION_DATA_ROUTE,
+      buildBylawsRevisionDataJs(bylawsRevisionDoc),
+      assets,
+    );
     writeOutFile(
       outDir,
       'union/bylaws-revision-diff.html',

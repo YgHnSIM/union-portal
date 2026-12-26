@@ -1,8 +1,10 @@
 (function () {
   "use strict";
 
-  // Conditional Popover polyfill only when native support is missing (modern-web-guidance)
-  if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
+  const core = window.UnionPortalCore;
+  if (core) {
+    core.ensurePopoverPolyfill();
+  } else if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
     const poly = document.createElement("script");
     poly.src = "https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js";
     poly.defer = true;
@@ -41,13 +43,17 @@
   const filterChips = document.querySelectorAll(".filter-chip");
   let activeGlossaryFilter = "all";
 
+  let glossaryFiltered = false;
+
   function escapeHtml(str) {
-    return String(str == null ? "" : str)
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;")
-      .replace(/'/g, "&#39;");
+    return core
+      ? core.escapeHtml(str)
+      : String(str == null ? "" : str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
   }
 
   function renderGlossaryDirectory() {
@@ -111,6 +117,7 @@
     } else {
       glossaryDir.innerHTML = htmlParts.join("");
     }
+    glossaryFiltered = Boolean(query) || activeGlossaryFilter !== "all";
   }
 
   if (searchInput) {
@@ -166,7 +173,7 @@
       } catch (_) {}
     }
 
-    updateProgressAndSpy();
+    refreshScrollSpyAndProgress();
   }
 
   modeButtons.forEach(function (btn) {
@@ -203,71 +210,13 @@
   // 4. Two-State Dark Mode Toggle synced with Portal ("color-scheme")
   //    (modern-web-guidance: dark-mode-toggle)
   // =========================================================
-  const metaColorScheme = document.querySelector('meta[name="color-scheme"]');
   const themeToggleBtn = document.getElementById("theme-toggle-btn");
-  const darkMql = window.matchMedia
-    ? window.matchMedia("(prefers-color-scheme: dark)")
-    : null;
-
-  function getSystemScheme() {
-    return darkMql && darkMql.matches ? "dark" : "light";
-  }
-
-  function getRenderedScheme() {
-    const val = metaColorScheme ? metaColorScheme.content : "light dark";
-    if (val === "dark" || val === "light") return val;
-    return getSystemScheme();
-  }
-
-  function applySchemeMeta(contentValue) {
-    const normalized =
-      contentValue === "dark" || contentValue === "light" ? contentValue : "light dark";
-    if (metaColorScheme) metaColorScheme.content = normalized;
-    const effective = normalized === "light dark" ? getSystemScheme() : normalized;
-    document.documentElement.dataset.theme = effective;
-    if (themeToggleBtn) {
-      themeToggleBtn.setAttribute(
-        "aria-label",
-        effective === "dark" ? "라이트 모드로 전환" : "다크 모드로 전환",
-      );
-    }
-  }
-
-  if (themeToggleBtn && metaColorScheme) {
-    applySchemeMeta(metaColorScheme.content);
-
-    themeToggleBtn.addEventListener("click", function () {
-      const target = getRenderedScheme() === "dark" ? "light" : "dark";
-      const system = getSystemScheme();
-      try {
-        if (target === system) {
-          localStorage.removeItem("color-scheme");
-          applySchemeMeta("light dark");
-        } else {
-          localStorage.setItem("color-scheme", target);
-          applySchemeMeta(target);
-        }
-      } catch (_) {
-        applySchemeMeta(target === system ? "light dark" : target);
-      }
+  if (core && themeToggleBtn) {
+    core.initThemeToggle({
+      button: themeToggleBtn,
+      notify: false,
+      setAriaPressed: false,
     });
-
-    window.addEventListener("storage", function (e) {
-      if (e.key === "color-scheme") {
-        const nextMode =
-          e.newValue === "dark" || e.newValue === "light" ? e.newValue : "light dark";
-        applySchemeMeta(nextMode);
-      }
-    });
-
-    if (darkMql && typeof darkMql.addEventListener === "function") {
-      darkMql.addEventListener("change", function () {
-        // Never clear a stored override retroactively when OS matches it
-        if (metaColorScheme.content === "light dark") {
-          applySchemeMeta("light dark");
-        }
-      });
-    }
   }
 
   // =========================================================
@@ -358,23 +307,6 @@
   const copyTimers = new WeakMap();
   let lastCopyAnnouncement = "";
 
-  function legacyCopy(text) {
-    const previousFocus = document.activeElement;
-    const field = Object.assign(document.createElement("textarea"), { value: text });
-    field.setAttribute("readonly", "");
-    field.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
-    document.body.append(field);
-    field.select();
-    try {
-      return document.execCommand("copy");
-    } finally {
-      field.remove();
-      if (previousFocus && typeof previousFocus.focus === "function") {
-        previousFocus.focus({ preventScroll: true });
-      }
-    }
-  }
-
   function reportCopy(button, ok) {
     const tip = button.nextElementSibling;
     clearTimeout(copyTimers.get(button));
@@ -408,17 +340,12 @@
       ? target.value
       : (target.innerText || target.textContent || "").trim();
     if (!text) return;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else if (!legacyCopy(text)) {
-        throw new Error("Copy failed");
-      }
-      reportCopy(button, true);
-    } catch (_) {
-      const ok = legacyCopy(text);
-      reportCopy(button, ok);
-    }
+    const ok = core
+      ? await core.copyText(text)
+      : await (navigator.clipboard && navigator.clipboard.writeText
+          ? navigator.clipboard.writeText(text).then(() => true, () => false)
+          : Promise.resolve(false));
+    reportCopy(button, ok);
   }
 
   // Register ONLY ONE path so clicks never copy twice
@@ -567,16 +494,18 @@
       if (curMode === "original" || curMode === "summary") {
         applyViewMode("standard", true);
       }
-      if (searchInput && searchInput.value) {
-        searchInput.value = "";
+      if (glossaryFiltered) {
+        if (searchInput && searchInput.value) {
+          searchInput.value = "";
+        }
+        if (activeGlossaryFilter !== "all") {
+          activeGlossaryFilter = "all";
+          filterChips.forEach(function (c) {
+            c.setAttribute("aria-pressed", String(c.dataset.filter === "all"));
+          });
+        }
+        renderGlossaryDirectory();
       }
-      if (activeGlossaryFilter !== "all") {
-        activeGlossaryFilter = "all";
-        filterChips.forEach(function (c) {
-          c.setAttribute("aria-pressed", String(c.dataset.filter === "all"));
-        });
-      }
-      renderGlossaryDirectory();
       closePopoverSafe();
 
       if (targetKey) {
@@ -665,44 +594,117 @@
 
   const progressBar = document.getElementById("progress-bar");
   const allTocLinks = Array.from(document.querySelectorAll(".toc-link"));
+  const tocLinksById = new Map();
+  allTocLinks.forEach(function (link) {
+    const href = link.getAttribute("href") || "";
+    if (!href.startsWith("#")) return;
+    const id = href.slice(1);
+    let list = tocLinksById.get(id);
+    if (!list) {
+      list = [];
+      tocLinksById.set(id, list);
+    }
+    list.push(link);
+  });
 
-  function updateProgressAndSpy() {
-    const scrollTop = window.scrollY;
-    const docHeight = document.documentElement.scrollHeight - window.innerHeight;
-    const pct = docHeight > 0 ? Math.min(100, Math.max(0, (scrollTop / docHeight) * 100)) : 0;
-    if (progressBar) progressBar.style.width = pct.toFixed(1) + "%";
-
-    const anchors = Array.from(
-      document.querySelectorAll("main section.chapter[id], main h3[id]"),
-    ).filter(function (el) {
-      return el.offsetParent !== null;
-    });
-
-    const threshold = window.scrollY + 125;
-    let currentId = anchors.length > 0 ? anchors[0].id : "";
-    for (const el of anchors) {
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      if (top <= threshold) {
-        currentId = el.id;
+  let activeTocId = "";
+  function setActiveTocId(nextId) {
+    if (!nextId || nextId === activeTocId) return;
+    if (activeTocId) {
+      const prevLinks = tocLinksById.get(activeTocId);
+      if (prevLinks) {
+        prevLinks.forEach(function (link) {
+          link.classList.remove("is-active");
+          link.removeAttribute("aria-current");
+        });
       }
     }
-
-    allTocLinks.forEach(function (link) {
-      const isMatch = link.getAttribute("href") === "#" + currentId;
-      link.classList.toggle("is-active", isMatch);
-    });
+    const nextLinks = tocLinksById.get(nextId);
+    if (nextLinks) {
+      nextLinks.forEach(function (link) {
+        link.classList.add("is-active");
+        link.setAttribute("aria-current", "location");
+      });
+    }
+    activeTocId = nextId;
   }
 
-  window.addEventListener("scroll", updateProgressAndSpy, { passive: true });
-  window.addEventListener("resize", updateProgressAndSpy, { passive: true });
+  // Progress bar: native CSS Scroll-Driven Animation when supported; rAF scaleX fallback otherwise
+  const supportsScrollTimeline =
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("animation-timeline", "scroll()");
+  let progressRaf = 0;
+
+  function updateProgressFallback() {
+    progressRaf = 0;
+    if (!progressBar || supportsScrollTimeline) return;
+    const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+    const ratio = docHeight > 0 ? Math.min(1, Math.max(0, window.scrollY / docHeight)) : 0;
+    progressBar.style.transform = "scaleX(" + ratio.toFixed(4) + ")";
+  }
+
+  function scheduleProgressFallback() {
+    if (supportsScrollTimeline || !progressBar || progressRaf) return;
+    progressRaf = requestAnimationFrame(updateProgressFallback);
+  }
+
+  if (!supportsScrollTimeline && progressBar) {
+    window.addEventListener("scroll", scheduleProgressFallback, { passive: true });
+    window.addEventListener("resize", scheduleProgressFallback, { passive: true });
+  }
+
+  // ScrollSpy: IntersectionObserver (zero per-scroll forced reflows)
+  const spyTargets = Array.from(
+    document.querySelectorAll("main section.chapter[id], main h3[id]"),
+  );
+  let spyObserver = null;
+
+  function initScrollSpy() {
+    if (spyObserver) {
+      spyObserver.disconnect();
+      spyObserver = null;
+    }
+    if ("IntersectionObserver" in window && spyTargets.length > 0) {
+      spyObserver = new IntersectionObserver(
+        function (entries) {
+          const visible = entries
+            .filter(function (entry) { return entry.isIntersecting; })
+            .sort(function (a, b) {
+              return a.boundingClientRect.top - b.boundingClientRect.top;
+            })[0];
+          if (visible && visible.target && visible.target.id) {
+            setActiveTocId(visible.target.id);
+          }
+        },
+        { rootMargin: "-15% 0px -70% 0px", threshold: 0 },
+      );
+      spyTargets.forEach(function (el) {
+        spyObserver.observe(el);
+      });
+    }
+    if (!activeTocId && spyTargets.length > 0) {
+      setActiveTocId(spyTargets[0].id);
+    }
+  }
+
+  function refreshScrollSpyAndProgress() {
+    scheduleProgressFallback();
+    initScrollSpy();
+  }
 
   // =========================================================
-  // 10. Initialize State
+  // 10. Initialize State (keep SSR HTML untouched on default standard/md boot)
   // =========================================================
   const initialMode = document.documentElement.dataset.mode || "standard";
   const initialFont = document.documentElement.dataset.fontSize || "md";
-  applyFontSize(initialFont, false);
-  applyViewMode(initialMode, false);
-  renderGlossaryDirectory();
-  updateProgressAndSpy();
+  if (initialFont !== "md") {
+    applyFontSize(initialFont, false);
+  }
+  if (initialMode !== "standard") {
+    applyViewMode(initialMode, false);
+  } else {
+    initScrollSpy();
+    scheduleProgressFallback();
+  }
 })();

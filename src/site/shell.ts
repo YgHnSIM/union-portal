@@ -387,6 +387,7 @@ export function renderPageShell(opts: RenderShellOptions): string {
   const baseUrl = (opts.baseUrl ?? SITE_BASE_URL).replace(/\/+$/, '');
   const prefix = opts.prefix ?? computePrefixForRoute(opts.route);
   const appCss = assetHref(prefix, 'app.css', opts.assets);
+  const portalCoreJs = assetHref(prefix, 'portal-core.js', opts.assets);
   const navJs = assetHref(prefix, 'nav.js', opts.assets);
 
   const navItems: Array<{ key: TopAxis; label: string; href: string; cls?: string }> = [
@@ -529,6 +530,7 @@ ${menuLinks}
     </nav>
   </div>
 </footer>
+<script src="${escapeAttr(portalCoreJs)}" defer></script>
 <script src="${escapeAttr(navJs)}" defer></script>
 ${opts.extraScriptsHtml ?? ''}
 </body>
