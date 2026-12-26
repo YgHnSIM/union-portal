@@ -5,12 +5,14 @@ import {
   summarizeDuesAndGrants,
   summarizeExpenses,
   summarizePeriod,
+  summarizePeriodActivities,
 } from '../../domain/accounting.js';
 import type { BranchSettlement } from '../../domain/branch-settlement.js';
 import type { ContentGraph } from '../../domain/content-graph.js';
-import type {
-  PublicLedgerJson,
-  PublicLinkEntry,
+import {
+  type PublicLedgerJson,
+  type PublicLinkEntry,
+  toClientLedgerPayload,
 } from '../../domain/public-projection.js';
 import type { DocumentRecordV3, LedgerEntry, Unit } from '../../domain/types.js';
 import {
@@ -68,6 +70,9 @@ export function buildAccountingPages(
   const publicBranchByUnit = new Map(publicBranchGroups.map((g) => [g.unit.code, g]));
 
   // 1. Emit _site/accounting/data/{public_ledger.json, public_ledger.js, public_links.js}
+  // Keep public_ledger.json identical to source projection for parity & external consumers;
+  // slim public_ledger.js strips client-unused memo/unit_bal and empty optional fields.
+  const clientLedger = toClientLedgerPayload(ledger);
   writeOutFile(
     outDir,
     'accounting/data/public_ledger.json',
@@ -76,7 +81,7 @@ export function buildAccountingPages(
   writeHashedSiteAsset(
     outDir,
     'accounting/data/public_ledger.js',
-    `window.__PUBLIC_LEDGER__ = ${JSON.stringify(ledger).replace(/</g, '\\u003c')};\n`,
+    `window.__PUBLIC_LEDGER__ = ${JSON.stringify(clientLedger).replace(/</g, '\\u003c')};\n`,
     assets,
   );
   writeHashedSiteAsset(
@@ -94,12 +99,73 @@ export function buildAccountingPages(
     linksByTx.set(lk.txId, arr);
   }
 
-  // 2. /accounting/index.html (Dashboard)
+  // 2. /accounting/index.html (Dashboard — SSR default year KPIs, filter options & summary table)
   {
     const route = 'accounting/index.html';
     const prefix = computePrefixForRoute(route);
-    const minY = (ledger.meta.monthsRange[0] ?? '').slice(0, 4);
-    const maxY = (ledger.meta.monthsRange[1] ?? '').slice(0, 4);
+    const yearsDesc = [...new Set(entries.map((r) => r.year).filter(Boolean))].sort((a, b) => b - a);
+    const unitNames = [...new Set(entries.map((r) => r.unitName).filter(Boolean))];
+    const fundNames = [...new Set(entries.map((r) => r.fund).filter(Boolean))];
+    const minY = yearsDesc.length > 0 ? String(yearsDesc[yearsDesc.length - 1]) : (ledger.meta.monthsRange[0] ?? '').slice(0, 4);
+    const maxY = yearsDesc.length > 0 ? String(yearsDesc[0]) : (ledger.meta.monthsRange[1] ?? '').slice(0, 4);
+    const defaultYearNum = yearsDesc[0];
+    const defaultYearStr = defaultYearNum !== undefined ? String(defaultYearNum) : '전체';
+
+    const defaultSnap =
+      defaultYearNum !== undefined
+        ? computePeriodBalanceSnapshot(
+            entries,
+            (r) => r.year === defaultYearNum,
+            (r) => r.year < defaultYearNum,
+          )
+        : computePeriodBalanceSnapshot(
+            entries,
+            () => true,
+            () => false,
+          );
+    const defaultSum = defaultSnap.summary;
+    const defaultOpBal = defaultSnap.openingBalance;
+    const defaultEndBal = defaultSnap.closingBalance;
+    const defaultExpDenom = defaultSum.exp || 1;
+
+    const yearOptionsHtml = [
+      ...yearsDesc.map(
+        (y) =>
+          `<option value="${y}"${y === defaultYearNum ? ' selected' : ''}>${y}년</option>`,
+      ),
+      `<option value="전체"${defaultYearNum === undefined ? ' selected' : ''}>${yearsDesc.length > 0 ? `전체 기간 (${minY}~${maxY})` : '전체 기간'}</option>`,
+    ].join('\n        ');
+
+    const unitOptionsHtml = [
+      '<option value="전체">전체 (통합 기준)</option>',
+      ...unitNames.map((u) => `<option value="${escapeAttr(u)}">${escapeHtml(u)}</option>`),
+    ].join('');
+
+    const fundOptionsHtml = [
+      '<option value="전체">전체 자금</option>',
+      ...fundNames.map((fd) => `<option value="${escapeAttr(fd)}">${escapeHtml(fd)}</option>`),
+    ].join('');
+
+    const ssrSummaryRowsHtml = summarizePeriodActivities(defaultSnap.records)
+      .filter((it) => it.gubun === '지출')
+      .sort((a, b) => b.exp - a.exp)
+      .map((it) => {
+        const sp = new URLSearchParams();
+        if (defaultYearStr) sp.set('year', defaultYearStr);
+        sp.set('gubun', '지출');
+        if (it.gwan) sp.set('gwan', it.gwan);
+        if (it.mok) sp.set('q', it.mok);
+        const href = `ledger.html?${sp.toString()}`;
+        return `<tr>
+          <th scope="row"><a class="row-link" href="${escapeAttr(href)}">${escapeHtml(it.mok)}</a></th>
+          <td data-label="대분류">${escapeHtml(it.gwan)}</td>
+          <td data-label="중분류">${escapeHtml(it.hang)}</td>
+          <td class="ctr" data-label="건수">${it.count}</td>
+          <td class="num num-exp" data-label="지출액">${fmtWon(it.exp)}원</td>
+          <td class="num" data-label="비중">${((it.exp / defaultExpDenom) * 100).toFixed(1)}%</td>
+        </tr>`;
+      })
+      .join('\n        ');
 
     const bodyHtml = `
   <header class="page-masthead">
@@ -116,27 +182,26 @@ export function buildAccountingPages(
     <div class="filter-field">
       <label for="f-year">회계연도</label>
       <select id="f-year">
-        <option value="${escapeAttr(maxY)}" selected>${escapeHtml(maxY)}년</option>
-        <option value="전체">전체 기간 (${escapeHtml(minY)}~${escapeHtml(maxY)})</option>
+        ${yearOptionsHtml}
       </select>
     </div>
     <div class="filter-field">
       <label for="f-unit">회계단위</label>
-      <select id="f-unit"><option value="전체">전체 (통합 기준)</option></select>
+      <select id="f-unit">${unitOptionsHtml}</select>
     </div>
     <div class="filter-field">
       <label for="f-fund">자금 구분</label>
-      <select id="f-fund"><option value="전체">전체 자금</option></select>
+      <select id="f-fund">${fundOptionsHtml}</select>
     </div>
     <button id="btn-reset" type="button" class="btn secondary">초기화</button>
   </div>
 
   <div class="kpi-strip" role="region" aria-label="주요 재정 요약">
-    <div class="kpi"><div class="label">기초 잔액</div><div id="kpi-open" class="value">-</div><div class="sub">기간 개시 통장잔액</div></div>
-    <div class="kpi" data-tone="income"><div class="label">조합 수입</div><div id="kpi-inc" class="value">-</div><div class="sub">조합비·찬조·기타수입</div></div>
-    <div class="kpi" data-tone="expense"><div class="label">사업 지출</div><div id="kpi-exp" class="value">-</div><div class="sub">지부 교부금 제외 순사업비</div></div>
-    <div class="kpi" data-tone="grant"><div class="label">지부 교부·지원</div><div id="kpi-tr" class="value">-</div><div id="kpi-tr-sub" class="sub">-</div></div>
-    <div class="kpi" data-tone="balance"><div class="label">기말 잔액</div><div id="kpi-end" class="value">-</div><div id="kpi-end-sub" class="sub">-</div></div>
+    <div class="kpi"><div class="label">기초 잔액</div><div id="kpi-open" class="value">${fmtWon(defaultOpBal)}원</div><div class="sub">기간 개시 통장잔액</div></div>
+    <div class="kpi" data-tone="income"><div class="label">조합 수입</div><div id="kpi-inc" class="value">${fmtWon(defaultSum.inc)}원</div><div class="sub">조합비·찬조·기타수입</div></div>
+    <div class="kpi" data-tone="expense"><div class="label">사업 지출</div><div id="kpi-exp" class="value">${fmtWon(defaultSum.exp)}원</div><div class="sub">지부 교부금 제외 순사업비</div></div>
+    <div class="kpi" data-tone="grant"><div class="label">지부 교부·지원</div><div id="kpi-tr" class="value">${fmtWon(defaultSum.trOut)}원</div><div id="kpi-tr-sub" class="sub">환수·회수 ${fmtWon(defaultSum.trIn)}원</div></div>
+    <div class="kpi" data-tone="balance"><div class="label">기말 잔액</div><div id="kpi-end" class="value">${fmtWon(defaultEndBal)}원</div><div id="kpi-end-sub" class="sub">이월 조정 ${defaultSum.adj >= 0 ? '+' : ''}${fmtWon(defaultSum.adj)} · ${defaultSnap.records.length}건</div></div>
   </div>
 
   <section class="section-band" aria-labelledby="sec-charts">
@@ -234,7 +299,7 @@ export function buildAccountingPages(
       <table>
         <caption class="visually-hidden">선택 조건별 세부활동 지출 집계표</caption>
         <thead><tr><th scope="col">세부활동</th><th scope="col">대분류</th><th scope="col">중분류</th><th scope="col">건수</th><th scope="col">지출액</th><th scope="col">비중</th></tr></thead>
-        <tbody id="summary-tbody"></tbody>
+        <tbody id="summary-tbody">${ssrSummaryRowsHtml}</tbody>
       </table>
     </div>
   </section>`;
@@ -256,6 +321,7 @@ export function buildAccountingPages(
         extraScriptsHtml: [
           `<script src="${escapeAttr(assetHref(prefix, 'vendor/chart.umd.min.js', assets))}" defer></script>`,
           `<script src="${escapeAttr(hashedSiteHref('data/public_ledger.js', 'accounting/data/public_ledger.js', assets))}" defer></script>`,
+          `<script src="${escapeAttr(assetHref(prefix, 'accounting-widgets.js', assets))}" defer></script>`,
           `<script src="${escapeAttr(assetHref(prefix, 'dashboard.js', assets))}" defer></script>`,
         ].join('\n'),
       }),
@@ -990,7 +1056,7 @@ export function buildAccountingPages(
             <span class="chart-hint">100칸 와플 · 항목 선택 시 거래내역 이동</span>
           </div>
           <div id="annual-readout-waffle" class="chart-readout">${waffleDefaultReadout}</div>
-          <div id="annual-waffle" class="waffle-wrap">${waffleHtml}</div>
+          <div id="annual-waffle" class="waffle-wrap" data-sync-readout="annual-readout-waffle">${waffleHtml}</div>
         </section>
 
         <section class="chart-card" role="group" aria-roledescription="slide" aria-label="4개 중 2번째: 주요 세부활동별 지출 TOP 10">
@@ -1009,7 +1075,7 @@ export function buildAccountingPages(
             <span class="chart-hint">항목 선택 시 해당 지출 내역 이동</span>
           </div>
           <div id="annual-readout-exptype" class="chart-readout">${expTypeDefaultReadout}</div>
-          <div id="annual-exptype" class="exp-rank-wrap">${expTypeHtml}</div>
+          <div id="annual-exptype" class="exp-rank-wrap" data-sync-readout="annual-readout-exptype">${expTypeHtml}</div>
         </section>
 
         <section class="chart-card" role="group" aria-roledescription="slide" aria-label="4개 중 4번째: 정기조합비 vs 지부 교부금 추이">
@@ -1021,6 +1087,7 @@ export function buildAccountingPages(
           <div class="svg-chart-body">${svgDuesGrant}</div>
         </section>
       </div>
+      <p id="annual-deck-status" class="visually-hidden" role="status" aria-live="polite"></p>
     </div>
   </section>
 
@@ -1048,79 +1115,6 @@ export function buildAccountingPages(
     ${nextBtn}
   </nav>`;
 
-    const annualScript = `<script>
-(function(){
-  var track=document.getElementById('annual-deck-track');
-  var tabsWrap=document.getElementById('annual-deck-tabs');
-  if(track&&tabsWrap){
-    var slides=Array.prototype.slice.call(track.querySelectorAll('.chart-card'));
-    var tabs=Array.prototype.slice.call(tabsWrap.querySelectorAll('.chart-deck-tab'));
-    var pending=null,raf=0;
-    function setTab(i){
-      tabs.forEach(function(b,idx){
-        if(idx===i)b.setAttribute('aria-current','true');
-        else b.removeAttribute('aria-current');
-      });
-    }
-    function nearest(){
-      var c=track.scrollLeft+track.clientWidth/2,best=0,bd=Infinity;
-      slides.forEach(function(s,i){
-        var d=Math.abs(s.offsetLeft-track.offsetLeft+s.offsetWidth/2-c);
-        if(d<bd){bd=d;best=i;}
-      });
-      return best;
-    }
-    tabs.forEach(function(b,i){
-      b.addEventListener('click',function(){
-        var sl=slides[i];if(!sl)return;
-        pending=i;setTab(i);
-        var red=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        track.scrollTo({left:sl.offsetLeft-track.offsetLeft,behavior:red?'auto':'smooth'});
-      });
-    });
-    track.addEventListener('scroll',function(){
-      if(pending!==null||raf)return;
-      raf=requestAnimationFrame(function(){raf=0;setTab(nearest());});
-    },{passive:true});
-    var tm=0;
-    track.addEventListener('scroll',function(){clearTimeout(tm);tm=setTimeout(function(){pending=null;setTab(nearest());},140);},{passive:true});
-  }
-  function bindSync(wrapId,readoutId){
-    var w=document.getElementById(wrapId),r=document.getElementById(readoutId);
-    if(!w||!r)return;
-    var defHtml=r.innerHTML;
-    function clear(){
-      w.classList.remove('has-hover');
-      w.querySelectorAll('.is-active').forEach(function(e){e.classList.remove('is-active');});
-      r.innerHTML=defHtml;
-    }
-    function act(el){
-      var idx=el.getAttribute('data-idx');
-      w.classList.add('has-hover');
-      w.querySelectorAll('[data-idx]').forEach(function(e){e.classList.toggle('is-active',e.getAttribute('data-idx')===idx);});
-      var k=r.querySelector('.readout-key'),v=r.querySelector('.readout-val'),it=r.querySelector('.readout-item');
-      if(k)k.textContent=el.getAttribute('data-label')||'';
-      if(v)v.textContent=el.getAttribute('data-val')||'';
-      if(it)it.style.setProperty('--swatch-color',el.getAttribute('data-color')||'');
-    }
-    w.addEventListener('pointerover',function(e){
-      if(e.pointerType!=='mouse')return;
-      var t=e.target.closest('[data-idx]');
-      if(t)act(t);else clear();
-    });
-    w.addEventListener('focusin',function(e){
-      var t=e.target.closest('[data-idx]');
-      if(t&&t.matches(':focus-visible'))act(t);
-    });
-    w.addEventListener('pointerleave',clear);
-    w.addEventListener('mouseleave',clear);
-    w.addEventListener('focusout',function(e){if(!e.relatedTarget||!w.contains(e.relatedTarget))clear();});
-  }
-  bindSync('annual-waffle','annual-readout-waffle');
-  bindSync('annual-exptype','annual-readout-exptype');
-})();
-</script>`;
-
     writeOutFile(
       outDir,
       route,
@@ -1135,7 +1129,7 @@ export function buildAccountingPages(
         styles: ['accounting-charts'],
         subnavHtml: renderAccountingSubnav('../../', 'reports'),
         bodyHtml,
-        extraScriptsHtml: annualScript,
+        extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'accounting-widgets.js', assets))}" defer></script>`,
       }),
     );
     pages += 1;
@@ -1322,44 +1316,6 @@ export function buildAccountingPages(
   </section>
   ${branchArchiveSection}`;
 
-    const toggleScript = `<script>
-(function(){
-  var chips=document.querySelectorAll('.year-chip[data-filter-year]');
-  var groups=document.querySelectorAll('.year-group');
-  var moreBtn=document.querySelector('.year-chip--more');
-  var morePanel=document.getElementById('older-years-panel');
-  chips.forEach(function(btn){
-    btn.addEventListener('click',function(){
-      var target=btn.getAttribute('data-filter-year');
-      chips.forEach(function(c){c.setAttribute('aria-pressed',String(c===btn));});
-      groups.forEach(function(g){
-        g.hidden=(target!=='all'&&g.getAttribute('data-year')!==target);
-      });
-      if(moreBtn&&morePanel){
-        var inMore=morePanel.contains(btn);
-        moreBtn.setAttribute('aria-pressed',String(inMore));
-        var mainEl=moreBtn.querySelector('.year-chip-main');
-        var metaEl=moreBtn.querySelector('.year-chip-meta');
-        if(inMore){
-          var yTone=btn.getAttribute('data-year-tone');
-          if(yTone)moreBtn.setAttribute('data-year-tone',yTone);
-          if(mainEl)mainEl.textContent=target+'년';
-          var mTxt=btn.querySelector('.year-chip-meta');
-          if(metaEl)metaEl.textContent=(mTxt?mTxt.textContent+' ':'')+'▾';
-          if(typeof morePanel.hidePopover==='function'){
-            try{morePanel.hidePopover();}catch(_){}
-          }
-        }else{
-          moreBtn.removeAttribute('data-year-tone');
-          if(mainEl)mainEl.textContent=moreBtn.getAttribute('data-default-label')||'이전 연도';
-          if(metaEl)metaEl.textContent=moreBtn.getAttribute('data-default-meta')||'';
-        }
-      }
-    });
-  });
-})();
-</script>`;
-
     writeOutFile(
       outDir,
       route,
@@ -1374,7 +1330,7 @@ export function buildAccountingPages(
         styles: ['accounting-charts'],
         subnavHtml: renderAccountingSubnav('../', 'reports'),
         bodyHtml,
-        extraScriptsHtml: toggleScript,
+        extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'accounting-widgets.js', assets))}" defer></script>`,
       }),
     );
     pages += 1;

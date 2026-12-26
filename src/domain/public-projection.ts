@@ -52,6 +52,22 @@ export interface PublicLedgerJson {
   records: PublicLedgerRecord[];
 }
 
+export type ClientLedgerRecord = Omit<
+  PublicLedgerRecord,
+  'memo' | 'unit_bal' | 'exp_type' | 'attr_ym' | 'note' | 'inc' | 'exp'
+> & {
+  exp_type?: string;
+  attr_ym?: string;
+  note?: string;
+  inc?: number;
+  exp?: number;
+};
+
+export interface ClientLedgerJson {
+  meta: PublicLedgerMeta;
+  records: ClientLedgerRecord[];
+}
+
 export interface OrgUnitSummary {
   code: string;
   officialName: string;
@@ -185,6 +201,39 @@ export function publicLedgerToEntries(
   return pub.records.map((r) =>
     fromPublicLedgerRecord(r, unitByName?.get(r.unit)?.code ?? ''),
   );
+}
+
+/**
+ * Projects a public ledger into the slimmer client runtime payload used by
+ * `_site/accounting/data/public_ledger.js` (dashboard & ledger explorer).
+ * Strips client-unused `memo` and `unit_bal` fields and omits empty/zero optional
+ * properties while leaving `PublicLedgerJson` (and `public_ledger.json`) untouched.
+ */
+export function toClientLedgerPayload(ledger: PublicLedgerJson): ClientLedgerJson {
+  return {
+    meta: ledger.meta,
+    records: ledger.records.map((r) => {
+      const rec: ClientLedgerRecord = {
+        tx_id: r.tx_id,
+        unit: r.unit,
+        year: r.year,
+        ym: r.ym,
+        date: r.date,
+        gubun: r.gubun,
+        gwan: r.gwan,
+        hang: r.hang,
+        mok: r.mok,
+        fund: r.fund,
+        target: r.target,
+      };
+      if (r.exp_type) rec.exp_type = r.exp_type;
+      if (r.attr_ym) rec.attr_ym = r.attr_ym;
+      if (r.inc) rec.inc = r.inc;
+      if (r.exp) rec.exp = r.exp;
+      if (r.note) rec.note = r.note;
+      return rec;
+    }),
+  };
 }
 
 /**

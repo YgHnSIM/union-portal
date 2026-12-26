@@ -9,6 +9,7 @@ import {
 import type { LedgerEntry, Unit } from '../../domain/types.js';
 import {
   type AssetManifest,
+  assetHref,
   computePrefixForRoute,
   escapeAttr,
   escapeHtml,
@@ -579,22 +580,6 @@ export function buildBranchSettlementPages(
     <a class="btn secondary small" href="../../coa.html">회계기준·단위 안내 →</a>
   </nav>`;
 
-    const filterScript = `<script>
-(function(){
-  var chips=document.querySelectorAll('.year-chip[data-branch-year]');
-  var secs=document.querySelectorAll('.branch-year-section[data-branch-section]');
-  chips.forEach(function(btn){
-    btn.addEventListener('click',function(){
-      var target=btn.getAttribute('data-branch-year');
-      chips.forEach(function(c){c.setAttribute('aria-pressed',String(c===btn));});
-      secs.forEach(function(s){
-        s.hidden=(target!=='all'&&s.getAttribute('data-branch-section')!==target);
-      });
-    });
-  });
-})();
-</script>`;
-
     writeOutFile(
       outDir,
       route,
@@ -609,7 +594,7 @@ export function buildBranchSettlementPages(
         styles: ['accounting-charts', 'branch-settlements'],
         subnavHtml: renderAccountingSubnav('../../', 'reports'),
         bodyHtml,
-        extraScriptsHtml: filterScript,
+        extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'accounting-widgets.js', assets))}" defer></script>`,
         robots: isPublicListed ? undefined : 'noindex, nofollow',
       }),
     );

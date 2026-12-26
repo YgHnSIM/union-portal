@@ -135,7 +135,14 @@
       const res = await fetch("data/public_ledger.json");
       payload = await res.json();
     }
-    ALL_RECORDS = [...(payload.records || [])].reverse();
+    ALL_RECORDS = [...(payload.records || [])].reverse().map((r) => ({
+      ...r,
+      exp_type: r.exp_type || "",
+      attr_ym: r.attr_ym || "",
+      inc: Number(r.inc || 0),
+      exp: Number(r.exp || 0),
+      note: r.note || "",
+    }));
     DOC_LINKS_BY_TX = new Map();
     if (Array.isArray(window.__PUBLIC_DOC_LINKS__)) {
       for (const lk of window.__PUBLIC_DOC_LINKS__) {

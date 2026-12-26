@@ -7,6 +7,13 @@
   let drillState = { gwan: null, hang: null };
   let monthlyMode = "fit";
   let monthlyLabels = [];
+  let lastMonthlyPan = null;
+  let lastScope = { filtered: [], opBal: 0, sum: null };
+
+  // Live view snapshots read by Chart.js tooltip/click callbacks so charts update in-place
+  let monthlyView = { yms: [], incs: [], exps: [], bals: [], t: null };
+  let topMokView = { items: [], mokGwan: new Map(), barColors: [], t: null };
+  let duesGrantView = { keys: [], dues: [], grants: [], t: null };
 
   function readChartTheme() {
     const cs = getComputedStyle(document.documentElement);
@@ -92,7 +99,7 @@
     el.innerHTML = `<span class="readout-key">${escapeHtml(keyText)}</span><span class="readout-items" data-count="${items.length}">${itemsHtml}</span>`;
   }
 
-  function makeExternalTooltip(elId, defaultFn, activeFn) {
+  function makeExternalTooltip(defaultFn, activeFn) {
     return {
       enabled: false,
       external(context) {
@@ -120,6 +127,37 @@
     };
   }
 
+  function applyScaleTheme(scaleOpts, t, overrides) {
+    if (!scaleOpts) return;
+    if (scaleOpts.grid && scaleOpts.grid.display !== false && scaleOpts.grid.drawOnChartArea !== false) {
+      scaleOpts.grid.color = t.grid;
+    }
+    if (scaleOpts.border) scaleOpts.border.color = t.grid;
+    if (scaleOpts.ticks) {
+      scaleOpts.ticks.color = t.tick;
+      scaleOpts.ticks.font = {
+        ...(scaleOpts.ticks.font || {}),
+        family: t.font,
+      };
+    }
+    if (overrides) Object.assign(scaleOpts.ticks, overrides);
+  }
+
+  function applyLegendTheme(chart, t) {
+    const labels = chart.options?.plugins?.legend?.labels;
+    if (labels) {
+      labels.color = t.tick;
+      labels.font = { ...(labels.font || {}), family: t.font };
+    }
+  }
+
+  function bindHighlight(container, selector, onFocusIdx, onReset) {
+    const widgets = window.UnionAccountingWidgets;
+    if (widgets && typeof widgets.bindSyncedHighlight === "function") {
+      widgets.bindSyncedHighlight(container, selector, (idx) => onFocusIdx(idx), onReset);
+    }
+  }
+
   function applyFilters() {
     const f = getFilters();
     const matchUnitFund = (r) => (f.unit === "전체" || r.unit === f.unit) && (f.fund === "전체" || r.fund === f.fund);
@@ -136,6 +174,7 @@
     const sum = summarize(filtered);
     const opBal = priorBal + sum.op;
     const endBal = opBal + sum.net;
+    lastScope = { filtered, opBal, sum };
 
     document.getElementById("kpi-open").textContent = fmt(opBal) + "원";
     document.getElementById("kpi-inc").textContent = fmt(sum.inc) + "원";
@@ -152,6 +191,40 @@
     renderExpTypeChart(filtered, theme);
     renderDuesGrantChart(filtered, theme);
     renderSummaryTable(filtered, sum.exp || 1);
+  }
+
+  function updateThemeInPlace() {
+    if (!lastScope.sum) return;
+    const t = readChartTheme();
+
+    if (charts.monthly && monthlyView.yms.length) {
+      monthlyView.t = t;
+      charts.monthly.data.datasets[0].backgroundColor = t.income;
+      charts.monthly.data.datasets[1].backgroundColor = t.expense;
+      charts.monthly.data.datasets[2].borderColor = t.cobalt;
+      charts.monthly.data.datasets[2].backgroundColor = t.cobalt;
+      applyScaleTheme(charts.monthly.options.scales.x, t);
+      applyScaleTheme(charts.monthly.options.scales.y, t);
+      applyScaleTheme(charts.monthly.options.scales.y1, t);
+      applyLegendTheme(charts.monthly, t);
+      charts.monthly.update("none");
+      showMonthlyDefault();
+    }
+
+    if (charts.monthlyMinimap) {
+      charts.monthlyMinimap.data.datasets[0].borderColor = t.cobalt;
+      charts.monthlyMinimap.data.datasets[0].backgroundColor = t.minimapFill;
+      charts.monthlyMinimap.update("none");
+    }
+
+    if (charts.topMok) {
+      renderTopMokChart(lastScope.filtered, t);
+    }
+    if (charts.duesGrant) {
+      renderDuesGrantChart(lastScope.filtered, t);
+    }
+    renderDrillChart(lastScope.filtered, t);
+    renderExpTypeChart(lastScope.filtered, t);
   }
 
   function syncMinimapLens() {
@@ -182,16 +255,34 @@
     }
   }
 
+  function showMonthlyDefault() {
+    const { yms, incs, exps, bals, t } = monthlyView;
+    if (!yms.length || !t) return renderReadout("readout-monthly", "", []);
+    const last = yms.length - 1;
+    renderReadout("readout-monthly", `${yms[last]} (최신)`, [
+      { label: "수입", value: `${fmt(incs[last])}원`, color: t.income },
+      { label: "지출", value: `${fmt(exps[last])}원`, color: t.expense },
+      { label: "잔액", value: `${fmt(bals[last])}원`, color: t.cobalt },
+    ]);
+  }
+
   function renderMonthlyChart(filtered, opBal, t) {
-    destroyChart("monthly");
-    destroyChart("monthlyMinimap");
-    const yms = [...new Set(filtered.map((r) => r.ym).filter(Boolean))].sort();
+    const byYm = new Map();
+    for (const r of filtered) {
+      if (!r.ym) continue;
+      let bucket = byYm.get(r.ym);
+      if (!bucket) {
+        bucket = [];
+        byYm.set(r.ym, bucket);
+      }
+      bucket.push(r);
+    }
+    const yms = [...byYm.keys()].sort();
     monthlyLabels = yms;
     let run = opBal;
     const incs = [], exps = [], bals = [];
     for (const ym of yms) {
-      const mr = filtered.filter((r) => r.ym === ym);
-      const ms = summarize(mr);
+      const ms = summarize(byYm.get(ym));
       run += ms.net;
       incs.push(ms.inc);
       exps.push(ms.exp);
@@ -207,6 +298,9 @@
 
     const canExpand = yms.length > 6;
     const usePan = canExpand && monthlyMode === "pan";
+    const panChanged = lastMonthlyPan !== usePan;
+    lastMonthlyPan = usePan;
+
     if (switchEl) switchEl.hidden = !canExpand;
     if (btnFit) btnFit.setAttribute("aria-pressed", String(!usePan));
     if (btnPan) btnPan.setAttribute("aria-pressed", String(usePan));
@@ -214,118 +308,146 @@
       stage.style.setProperty("--stage-min-width", usePan ? `${Math.max(540, yms.length * 40)}px` : "100%");
     }
 
-    const showMonthlyDefault = () => {
-      if (!yms.length) return renderReadout("readout-monthly", "", []);
-      const last = yms.length - 1;
-      renderReadout("readout-monthly", `${yms[last]} (최신)`, [
-        { label: "수입", value: `${fmt(incs[last])}원`, color: t.income },
-        { label: "지출", value: `${fmt(exps[last])}원`, color: t.expense },
-        { label: "잔액", value: `${fmt(bals[last])}원`, color: t.cobalt },
-      ]);
-    };
+    monthlyView = { yms, incs, exps, bals, t };
     showMonthlyDefault();
 
-    const ctx = document.getElementById("chart-monthly");
-    charts.monthly = new Chart(ctx, {
-      data: {
-        labels: yms,
-        datasets: [
-          { type: "bar", label: "조합 수입", data: incs, backgroundColor: t.income, borderRadius: 2, yAxisID: "y" },
-          { type: "bar", label: "사업 지출", data: exps, backgroundColor: t.expense, borderRadius: 2, yAxisID: "y" },
-          {
-            type: "line",
-            label: "기말 잔액",
-            data: bals,
-            borderColor: t.cobalt,
-            backgroundColor: t.cobalt,
-            tension: 0.18,
-            pointRadius: usePan ? 2.5 : (yms.length > 18 ? 1.5 : 2.5),
-            pointHoverRadius: 5,
-            borderWidth: 2,
-            yAxisID: "y1",
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: "index", intersect: false },
-        scales: {
-          x: {
-            ...baseScaleOpts(t),
-            grid: { display: false },
-            ticks: {
-              ...baseScaleOpts(t).ticks,
-              maxRotation: 0,
-              autoSkip: !usePan,
-              maxTicksLimit: usePan ? undefined : (yms.length > 18 ? 6 : 8),
-              autoSkipPadding: 14,
-              font: { family: t.font, size: 10 },
+    const pointRadius = usePan ? 2.5 : (yms.length > 18 ? 1.5 : 2.5);
+    const maxTicksLimit = usePan ? undefined : (yms.length > 18 ? 6 : 8);
+
+    if (charts.monthly && !panChanged) {
+      const ch = charts.monthly;
+      ch.data.labels = yms;
+      ch.data.datasets[0].data = incs;
+      ch.data.datasets[0].backgroundColor = t.income;
+      ch.data.datasets[1].data = exps;
+      ch.data.datasets[1].backgroundColor = t.expense;
+      ch.data.datasets[2].data = bals;
+      ch.data.datasets[2].borderColor = t.cobalt;
+      ch.data.datasets[2].backgroundColor = t.cobalt;
+      ch.data.datasets[2].pointRadius = pointRadius;
+      applyScaleTheme(ch.options.scales.x, t, {
+        autoSkip: !usePan,
+        maxTicksLimit,
+      });
+      applyScaleTheme(ch.options.scales.y, t);
+      applyScaleTheme(ch.options.scales.y1, t);
+      applyLegendTheme(ch, t);
+      ch.update("none");
+    } else {
+      destroyChart("monthly");
+      const ctx = document.getElementById("chart-monthly");
+      charts.monthly = new Chart(ctx, {
+        data: {
+          labels: yms,
+          datasets: [
+            { type: "bar", label: "조합 수입", data: incs, backgroundColor: t.income, borderRadius: 2, yAxisID: "y" },
+            { type: "bar", label: "사업 지출", data: exps, backgroundColor: t.expense, borderRadius: 2, yAxisID: "y" },
+            {
+              type: "line",
+              label: "기말 잔액",
+              data: bals,
+              borderColor: t.cobalt,
+              backgroundColor: t.cobalt,
+              tension: 0.18,
+              pointRadius,
+              pointHoverRadius: 5,
+              borderWidth: 2,
+              yAxisID: "y1",
+            },
+          ],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          scales: {
+            x: {
+              ...baseScaleOpts(t),
+              grid: { display: false },
+              ticks: {
+                ...baseScaleOpts(t).ticks,
+                maxRotation: 0,
+                autoSkip: !usePan,
+                maxTicksLimit,
+                autoSkipPadding: 14,
+                font: { family: t.font, size: 10 },
+              },
+            },
+            y: {
+              ...baseScaleOpts(t),
+              beginAtZero: true,
+              ticks: { ...baseScaleOpts(t).ticks, maxTicksLimit: 5, callback: (v) => fmt(v / 10000) + "만" },
+            },
+            y1: {
+              ...baseScaleOpts(t),
+              position: "right",
+              grid: { drawOnChartArea: false },
+              ticks: { ...baseScaleOpts(t).ticks, maxTicksLimit: 5, callback: (v) => fmt(v / 10000) + "만" },
             },
           },
-          y: {
-            ...baseScaleOpts(t),
-            beginAtZero: true,
-            ticks: { ...baseScaleOpts(t).ticks, maxTicksLimit: 5, callback: (v) => fmt(v / 10000) + "만" },
-          },
-          y1: {
-            ...baseScaleOpts(t),
-            position: "right",
-            grid: { drawOnChartArea: false },
-            ticks: { ...baseScaleOpts(t).ticks, maxTicksLimit: 5, callback: (v) => fmt(v / 10000) + "만" },
+          plugins: {
+            ...basePluginOpts(t),
+            tooltip: makeExternalTooltip(showMonthlyDefault, (tip) => {
+              const idx = tip.dataPoints[0].dataIndex;
+              const mv = monthlyView;
+              if (!mv.t || idx < 0 || idx >= mv.yms.length) return;
+              renderReadout("readout-monthly", mv.yms[idx], [
+                { label: "수입", value: `${fmt(mv.incs[idx])}원`, color: mv.t.income },
+                { label: "지출", value: `${fmt(mv.exps[idx])}원`, color: mv.t.expense },
+                { label: "잔액", value: `${fmt(mv.bals[idx])}원`, color: mv.t.cobalt },
+              ]);
+            }),
           },
         },
-        plugins: {
-          ...basePluginOpts(t),
-          tooltip: makeExternalTooltip("readout-monthly", showMonthlyDefault, (tip) => {
-            const idx = tip.dataPoints[0].dataIndex;
-            renderReadout("readout-monthly", yms[idx], [
-              { label: "수입", value: `${fmt(incs[idx])}원`, color: t.income },
-              { label: "지출", value: `${fmt(exps[idx])}원`, color: t.expense },
-              { label: "잔액", value: `${fmt(bals[idx])}원`, color: t.cobalt },
-            ]);
-          }),
-        },
-      },
-    });
+      });
+    }
 
     if (minimapWrap) {
       minimapWrap.hidden = !usePan;
     }
 
     if (usePan && yms.length) {
-      const mmCanvas = document.getElementById("chart-monthly-minimap");
-      if (mmCanvas) {
-        charts.monthlyMinimap = new Chart(mmCanvas, {
-          type: "line",
-          data: {
-            labels: yms,
-            datasets: [{
-              data: bals,
-              borderColor: t.cobalt,
-              backgroundColor: t.minimapFill,
-              fill: true,
-              borderWidth: 1.5,
-              pointRadius: 0,
-              tension: 0.2,
-            }],
-          },
-          options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            animation: false,
-            events: [],
-            layout: { padding: { top: 4, bottom: 2, left: 0, right: 0 } },
-            scales: {
-              x: { display: false },
-              y: { display: false, beginAtZero: true },
+      if (charts.monthlyMinimap) {
+        const mm = charts.monthlyMinimap;
+        mm.data.labels = yms;
+        mm.data.datasets[0].data = bals;
+        mm.data.datasets[0].borderColor = t.cobalt;
+        mm.data.datasets[0].backgroundColor = t.minimapFill;
+        mm.update("none");
+      } else {
+        const mmCanvas = document.getElementById("chart-monthly-minimap");
+        if (mmCanvas) {
+          charts.monthlyMinimap = new Chart(mmCanvas, {
+            type: "line",
+            data: {
+              labels: yms,
+              datasets: [{
+                data: bals,
+                borderColor: t.cobalt,
+                backgroundColor: t.minimapFill,
+                fill: true,
+                borderWidth: 1.5,
+                pointRadius: 0,
+                tension: 0.2,
+              }],
             },
-            plugins: {
-              legend: { display: false },
-              tooltip: { enabled: false },
+            options: {
+              responsive: true,
+              maintainAspectRatio: false,
+              animation: false,
+              events: [],
+              layout: { padding: { top: 4, bottom: 2, left: 0, right: 0 } },
+              scales: {
+                x: { display: false },
+                y: { display: false, beginAtZero: true },
+              },
+              plugins: {
+                legend: { display: false },
+                tooltip: { enabled: false },
+              },
             },
-          },
-        });
+          });
+        }
       }
       if (scroller) {
         requestAnimationFrame(() => {
@@ -333,8 +455,9 @@
           syncMinimapLens();
         });
       }
-    } else if (scroller) {
-      scroller.scrollLeft = 0;
+    } else {
+      destroyChart("monthlyMinimap");
+      if (scroller) scroller.scrollLeft = 0;
     }
   }
 
@@ -352,7 +475,7 @@
       b.addEventListener("click", () => {
         if (b.dataset.level === "root") drillState = { gwan: null, hang: null };
         else if (b.dataset.level === "gwan") drillState = { gwan: drillState.gwan, hang: null };
-        applyFilters();
+        renderDrillChart(lastScope.filtered, readChartTheme());
       });
     });
 
@@ -393,43 +516,6 @@
     }
     return alloc.map((a) => a.cells);
   }
-
-  function bindSyncedHighlight(container, selector, onFocusIdx, onReset) {
-    container.classList.remove("has-hover");
-    const clear = () => {
-      container.classList.remove("has-hover");
-      container.querySelectorAll(".is-active").forEach((el) => el.classList.remove("is-active"));
-      onReset();
-    };
-    const activate = (idx) => {
-      container.classList.add("has-hover");
-      container.querySelectorAll(selector).forEach((el) => {
-        el.classList.toggle("is-active", Number(el.dataset.idx) === idx);
-      });
-      onFocusIdx(idx);
-    };
-    container.addEventListener("pointerover", (e) => {
-      if (e.pointerType !== "mouse") return;
-      const target = e.target.closest(selector);
-      if (target) activate(Number(target.dataset.idx));
-      else clear();
-    });
-    container.addEventListener("focusin", (e) => {
-      const target = e.target.closest(selector);
-      if (target && target.matches(":focus-visible")) activate(Number(target.dataset.idx));
-    });
-    container.addEventListener("pointerleave", clear);
-    container.addEventListener("mouseleave", clear);
-    container.addEventListener("pointercancel", clear);
-    container.addEventListener("focusout", (e) => {
-      if (!e.relatedTarget || !container.contains(e.relatedTarget)) clear();
-    });
-  }
-
-  window.addEventListener("pageshow", () => {
-    document.querySelectorAll(".has-hover").forEach((el) => el.classList.remove("has-hover"));
-    document.querySelectorAll(".is-active[data-idx]").forEach((el) => el.classList.remove("is-active"));
-  });
 
   function renderDrillChart(filtered, t) {
     updateDrillBreadcrumbs();
@@ -524,7 +610,7 @@
       <div class="waffle-legend">${legendHtml}</div>
     `;
 
-    bindSyncedHighlight(wrap, "[data-idx]", (idx) => {
+    bindHighlight(wrap, "[data-idx]", (idx) => {
       const item = items[idx];
       if (!item) return;
       const [lbl, val] = item;
@@ -536,7 +622,7 @@
     wrap.addEventListener("click", (e) => {
       const btnOrCell = e.target.closest("[data-idx]");
       if (!btnOrCell) return;
-      if (btnOrCell.tagName === "A") return; // native navigation handles mok links
+      if (btnOrCell.tagName === "A") return;
       const idx = Number(btnOrCell.dataset.idx);
       const item = items[idx];
       if (!item) return;
@@ -567,8 +653,17 @@
     return new Map(ranked.map(([gwan], idx) => [gwan, t.palette[idx % t.palette.length]]));
   }
 
+  function showTopMokDefault() {
+    const { items, mokGwan, barColors } = topMokView;
+    if (!items.length) return renderReadout("readout-top-mok", "", []);
+    const [lbl, val] = items[0];
+    const gwan = mokGwan.get(lbl) || "지출액";
+    renderReadout("readout-top-mok", `1위 · ${lbl}`, [
+      { label: gwan, value: `${fmt(val)}원`, color: barColors[0] },
+    ]);
+  }
+
   function renderTopMokChart(filtered, t) {
-    destroyChart("topMok");
     const agg = new Map();
     const mokGwan = new Map();
     for (const r of filtered) {
@@ -590,21 +685,29 @@
       legendEl.innerHTML = pills.join("");
     }
 
-    const showTopDefault = () => {
-      if (!items.length) return renderReadout("readout-top-mok", "", []);
-      const [lbl, val] = items[0];
-      const gwan = mokGwan.get(lbl) || "지출액";
-      renderReadout("readout-top-mok", `1위 · ${lbl}`, [
-        { label: gwan, value: `${fmt(val)}원`, color: barColors[0] },
-      ]);
-    };
-    showTopDefault();
+    topMokView = { items, mokGwan, barColors, t };
+    showTopMokDefault();
+
+    const labels = items.map((x) => x[0]);
+    const values = items.map((x) => x[1]);
+
+    if (charts.topMok) {
+      const ch = charts.topMok;
+      ch.data.labels = labels;
+      ch.data.datasets[0].data = values;
+      ch.data.datasets[0].backgroundColor = barColors;
+      applyScaleTheme(ch.options.scales.x, t);
+      applyScaleTheme(ch.options.scales.y, t);
+      applyLegendTheme(ch, t);
+      ch.update("none");
+      return;
+    }
 
     charts.topMok = new Chart(document.getElementById("chart-top-mok"), {
       type: "bar",
       data: {
-        labels: items.map((x) => x[0]),
-        datasets: [{ label: "지출액", data: items.map((x) => x[1]), backgroundColor: barColors, borderRadius: 3 }],
+        labels,
+        datasets: [{ label: "지출액", data: values, backgroundColor: barColors, borderRadius: 3 }],
       },
       options: {
         indexAxis: "y",
@@ -616,12 +719,12 @@
         },
         onClick: (_, els) => {
           if (!els.length) return;
-          const lbl = items[els[0].index]?.[0];
+          const lbl = topMokView.items[els[0].index]?.[0];
           if (!lbl) return;
           window.location.href = buildLedgerHref({
             year: getFilters().year,
             gubun: "지출",
-            gwan: mokGwan.get(lbl) || "전체",
+            gwan: topMokView.mokGwan.get(lbl) || "전체",
             q: lbl,
           });
         },
@@ -632,12 +735,14 @@
         plugins: {
           ...basePluginOpts(t),
           legend: { display: false },
-          tooltip: makeExternalTooltip("readout-top-mok", showTopDefault, (tip) => {
+          tooltip: makeExternalTooltip(showTopMokDefault, (tip) => {
             const idx = tip.dataPoints[0].dataIndex;
-            const [lbl, val] = items[idx];
-            const gwan = mokGwan.get(lbl) || "지출액";
+            const item = topMokView.items[idx];
+            if (!item) return;
+            const [lbl, val] = item;
+            const gwan = topMokView.mokGwan.get(lbl) || "지출액";
             renderReadout("readout-top-mok", `${idx + 1}위 · ${lbl}`, [
-              { label: gwan, value: `${fmt(val)}원`, color: barColors[idx] },
+              { label: gwan, value: `${fmt(val)}원`, color: topMokView.barColors[idx] },
             ]);
           }),
         },
@@ -702,7 +807,7 @@
       <div class="exp-rank-list">${rankRows}</div>
     `;
 
-    bindSyncedHighlight(wrap, "[data-idx]", (idx) => {
+    bindHighlight(wrap, "[data-idx]", (idx) => {
       const item = items[idx];
       if (!item) return;
       const [lbl, val] = item;
@@ -712,26 +817,51 @@
     }, showExpDefault);
   }
 
+  function showDuesGrantDefault() {
+    const { keys, dues, grants, t } = duesGrantView;
+    if (!keys.length || !t) return renderReadout("readout-dues-grant", "", []);
+    const last = keys.length - 1;
+    renderReadout("readout-dues-grant", `${keys[last]} (최신)`, [
+      { label: "조합비", value: `${fmt(dues[last])}원`, color: t.cobalt },
+      { label: "교부금", value: `${fmt(grants[last])}원`, color: t.grant },
+    ]);
+  }
+
   function renderDuesGrantChart(filtered, t) {
-    destroyChart("duesGrant");
     const f = getFilters();
     const useYears = f.year === "전체";
-    const keys = [...new Set(filtered.map((r) => (useYears ? String(r.year) : r.ym)).filter(Boolean))].sort();
-    const dues = [], grants = [];
-    for (const k of keys) {
-      const sub = filtered.filter((r) => (useYears ? String(r.year) === k : r.ym === k));
-      dues.push(sub.filter((r) => r.gwan === "조합비수입").reduce((a, b) => a + b.inc, 0));
-      grants.push(sub.filter((r) => r.mok === "지부 교부금").reduce((a, b) => a + b.exp, 0));
+    const byKey = new Map();
+    for (const r of filtered) {
+      const k = useYears ? String(r.year) : r.ym;
+      if (!k) continue;
+      let cur = byKey.get(k);
+      if (!cur) {
+        cur = { dues: 0, grants: 0 };
+        byKey.set(k, cur);
+      }
+      if (r.gwan === "조합비수입") cur.dues += r.inc;
+      if (r.mok === "지부 교부금") cur.grants += r.exp;
     }
-    const showDgDefault = () => {
-      if (!keys.length) return renderReadout("readout-dues-grant", "", []);
-      const last = keys.length - 1;
-      renderReadout("readout-dues-grant", `${keys[last]} (최신)`, [
-        { label: "조합비", value: `${fmt(dues[last])}원`, color: t.cobalt },
-        { label: "교부금", value: `${fmt(grants[last])}원`, color: t.grant },
-      ]);
-    };
-    showDgDefault();
+    const keys = [...byKey.keys()].sort();
+    const dues = keys.map((k) => byKey.get(k).dues);
+    const grants = keys.map((k) => byKey.get(k).grants);
+
+    duesGrantView = { keys, dues, grants, t };
+    showDuesGrantDefault();
+
+    if (charts.duesGrant) {
+      const ch = charts.duesGrant;
+      ch.data.labels = keys;
+      ch.data.datasets[0].data = dues;
+      ch.data.datasets[0].backgroundColor = t.cobalt;
+      ch.data.datasets[1].data = grants;
+      ch.data.datasets[1].backgroundColor = t.grant;
+      applyScaleTheme(ch.options.scales.x, t);
+      applyScaleTheme(ch.options.scales.y, t);
+      applyLegendTheme(ch, t);
+      ch.update("none");
+      return;
+    }
 
     charts.duesGrant = new Chart(document.getElementById("chart-dues-grant"), {
       type: "bar",
@@ -752,11 +882,13 @@
         },
         plugins: {
           ...basePluginOpts(t),
-          tooltip: makeExternalTooltip("readout-dues-grant", showDgDefault, (tip) => {
+          tooltip: makeExternalTooltip(showDuesGrantDefault, (tip) => {
             const idx = tip.dataPoints[0].dataIndex;
-            renderReadout("readout-dues-grant", keys[idx], [
-              { label: "조합비", value: `${fmt(dues[idx])}원`, color: t.cobalt },
-              { label: "교부금", value: `${fmt(grants[idx])}원`, color: t.grant },
+            const dv = duesGrantView;
+            if (!dv.t || idx < 0 || idx >= dv.keys.length) return;
+            renderReadout("readout-dues-grant", dv.keys[idx], [
+              { label: "조합비", value: `${fmt(dv.dues[idx])}원`, color: dv.t.cobalt },
+              { label: "교부금", value: `${fmt(dv.grants[idx])}원`, color: dv.t.grant },
             ]);
           }),
         },
@@ -812,86 +944,6 @@
     }
   }
 
-  function initChartDeck() {
-    const track = document.getElementById("chart-deck-track");
-    const tabsWrap = document.getElementById("chart-deck-tabs");
-    const statusEl = document.getElementById("chart-deck-status");
-    if (!track || !tabsWrap) return;
-
-    const slides = [...track.querySelectorAll(".chart-card")];
-    const tabs = [...tabsWrap.querySelectorAll(".chart-deck-tab")];
-    let pendingIndex = null;
-    let settledIndex = 0;
-    let rafId = 0;
-
-    function setActiveTab(idx) {
-      tabs.forEach((btn, i) => {
-        if (i === idx) btn.setAttribute("aria-current", "true");
-        else btn.removeAttribute("aria-current");
-      });
-    }
-
-    function nearestIndex() {
-      const center = track.scrollLeft + track.clientWidth / 2;
-      let best = 0;
-      let bestDist = Infinity;
-      slides.forEach((sl, i) => {
-        const slCenter = sl.offsetLeft - track.offsetLeft + sl.offsetWidth / 2;
-        const d = Math.abs(slCenter - center);
-        if (d < bestDist) {
-          bestDist = d;
-          best = i;
-        }
-      });
-      return best;
-    }
-
-    function onSettle() {
-      pendingIndex = null;
-      const idx = nearestIndex();
-      setActiveTab(idx);
-      if (idx !== settledIndex) {
-        settledIndex = idx;
-        if (statusEl && tabs[idx]) {
-          statusEl.textContent = `${slides.length}개 차트 중 ${idx + 1}번째: ${tabs[idx].textContent}`;
-        }
-      }
-    }
-
-    tabs.forEach((btn, i) => {
-      btn.addEventListener("click", () => {
-        const slide = slides[i];
-        if (!slide) return;
-        pendingIndex = i;
-        setActiveTab(i);
-        const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        track.scrollTo({
-          left: slide.offsetLeft - track.offsetLeft,
-          behavior: reduce ? "auto" : "smooth",
-        });
-        btn.scrollIntoView({ block: "nearest", inline: "nearest" });
-      });
-    });
-
-    track.addEventListener("scroll", () => {
-      if (pendingIndex !== null || rafId) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        setActiveTab(nearestIndex());
-      });
-    }, { passive: true });
-
-    if ("onscrollend" in window) {
-      track.addEventListener("scrollend", onSettle);
-    } else {
-      let timer = 0;
-      track.addEventListener("scroll", () => {
-        clearTimeout(timer);
-        timer = setTimeout(onSettle, 140);
-      }, { passive: true });
-    }
-  }
-
   function initMonthlyModeAndMinimap() {
     const btnFit = document.getElementById("btn-mode-fit");
     const btnPan = document.getElementById("btn-mode-pan");
@@ -901,7 +953,11 @@
     const setMode = (nextMode) => {
       if (monthlyMode === nextMode) return;
       monthlyMode = nextMode;
-      applyFilters();
+      if (lastScope.sum) {
+        renderMonthlyChart(lastScope.filtered, lastScope.opBal, readChartTheme());
+      } else {
+        applyFilters();
+      }
     };
     if (btnFit) btnFit.addEventListener("click", () => setMode("fit"));
     if (btnPan) btnPan.addEventListener("click", () => setMode("pan"));
@@ -966,13 +1022,35 @@
     }
   }
 
+  function syncSelectOptions(selectEl, options, desiredValue) {
+    const curVals = [...selectEl.options].map((o) => o.value);
+    const nextVals = options.map((o) => o.value);
+    const matches =
+      curVals.length === nextVals.length &&
+      curVals.every((v, i) => v === nextVals[i]);
+    if (!matches) {
+      selectEl.innerHTML = "";
+      options.forEach((o) => selectEl.add(new Option(o.label, o.value)));
+    }
+    if (desiredValue !== undefined && nextVals.includes(desiredValue)) {
+      selectEl.value = desiredValue;
+    }
+  }
+
   async function init() {
     let payload = window.__PUBLIC_LEDGER__;
     if (!payload) {
       const res = await fetch("data/public_ledger.json");
       payload = await res.json();
     }
-    ALL_RECORDS = payload.records || [];
+    ALL_RECORDS = (payload.records || []).map((r) => ({
+      ...r,
+      exp_type: r.exp_type || "",
+      attr_ym: r.attr_ym || "",
+      inc: Number(r.inc || 0),
+      exp: Number(r.exp || 0),
+      note: r.note || "",
+    }));
     META = payload.meta || {};
     if (META.syncedAt) {
       document.getElementById("sync-badge").textContent = `기준: ${META.monthsRange[0]} ~ ${META.monthsRange[1]} (${META.totalRecords}건)`;
@@ -987,16 +1065,33 @@
       : (years.length ? String(years[0]) : "전체");
 
     const fYear = document.getElementById("f-year");
-    fYear.innerHTML = "";
-    years.forEach((y) => fYear.add(new Option(`${y}년`, String(y))));
     const allYearLabel = years.length ? `전체 기간 (${years[years.length - 1]}~${years[0]})` : "전체 기간";
-    fYear.add(new Option(allYearLabel, "전체"));
-    fYear.value = defaultYear;
+    syncSelectOptions(
+      fYear,
+      [
+        ...years.map((y) => ({ value: String(y), label: `${y}년` })),
+        { value: "전체", label: allYearLabel },
+      ],
+      defaultYear,
+    );
 
     const fUnit = document.getElementById("f-unit");
-    units.forEach((u) => fUnit.add(new Option(u, u)));
+    syncSelectOptions(
+      fUnit,
+      [
+        { value: "전체", label: "전체 (통합 기준)" },
+        ...units.map((u) => ({ value: u, label: u })),
+      ],
+    );
+
     const fFund = document.getElementById("f-fund");
-    funds.forEach((fd) => fFund.add(new Option(fd, fd)));
+    syncSelectOptions(
+      fFund,
+      [
+        { value: "전체", label: "전체 자금" },
+        ...funds.map((fd) => ({ value: fd, label: fd })),
+      ],
+    );
 
     [fYear, fUnit, fFund].forEach((el) => el.addEventListener("change", () => {
       drillState = { gwan: null, hang: null };
@@ -1010,13 +1105,19 @@
       applyFilters();
     });
 
-    window.addEventListener("themechange", applyFilters);
+    window.addEventListener("themechange", updateThemeInPlace);
     if (window.matchMedia) {
-      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyFilters);
+      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", updateThemeInPlace);
     }
 
     initScrollFadeFallback();
-    initChartDeck();
+    if (window.UnionAccountingWidgets && typeof window.UnionAccountingWidgets.initChartDeck === "function") {
+      window.UnionAccountingWidgets.initChartDeck({
+        track: document.getElementById("chart-deck-track"),
+        tabsWrap: document.getElementById("chart-deck-tabs"),
+        statusEl: document.getElementById("chart-deck-status"),
+      });
+    }
     initMonthlyModeAndMinimap();
     applyFilters();
   }

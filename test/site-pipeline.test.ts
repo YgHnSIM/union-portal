@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { computePrivacyHashes } from '../src/domain/privacy.js';
+import { toClientLedgerPayload } from '../src/domain/public-projection.js';
 import { buildSite } from '../src/site/build-site.js';
 import { generateRedirects } from '../src/site/generate-redirects.js';
 import { minifyCss } from '../src/site/shell.js';
@@ -1264,6 +1265,128 @@ test('페이지별 CSS 슬라이스, 조건부 폰트, 데이터 스크립트 �
       assert.equal(depth, 0, `${name} must have balanced braces`);
       assert.equal(quote, null, `${name} must have balanced quotes`);
     }
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('toClientLedgerPayload는 memo·unit_bal과 빈 선택 필드를 제거하고 원본 투영을 보존한다', () => {
+  const pub = {
+    meta: {
+      syncedAt: '2026-05-31T10:00:00',
+      totalRecords: 2,
+      monthsRange: ['2026-05', '2026-05'] as [string, string],
+      sanitized: true,
+    },
+    records: [
+      {
+        tx_id: 'HQ-2026-901',
+        unit: '본부',
+        year: 2026,
+        ym: '2026-05',
+        date: '2026-05-05',
+        gubun: '수입',
+        gwan: '조합비수입',
+        hang: '정기조합비',
+        mok: '공무직 조합비',
+        exp_type: '',
+        fund: '일반회계',
+        target: '조합원',
+        attr_ym: '2026-05',
+        inc: 1000000,
+        exp: 0,
+        unit_bal: 1000000,
+        note: '5월 조합비',
+        memo: '내부 확인 메모',
+      },
+      {
+        tx_id: 'HQ-2026-902',
+        unit: '본부',
+        year: 2026,
+        ym: '2026-05',
+        date: '2026-05-12',
+        gubun: '지출',
+        gwan: '운영비',
+        hang: '회의비',
+        mok: '회의 다과',
+        exp_type: '식비·다과',
+        fund: '일반회계',
+        target: '본조',
+        attr_ym: '',
+        inc: 0,
+        exp: 50000,
+        unit_bal: 950000,
+        note: '',
+        memo: '내부 메모 2',
+      },
+    ],
+  };
+
+  const slim = toClientLedgerPayload(pub);
+  assert.deepEqual(slim.meta, pub.meta);
+  assert.equal(slim.records.length, 2);
+  assert.equal('memo' in slim.records[0]!, false);
+  assert.equal('unit_bal' in slim.records[0]!, false);
+  assert.equal('exp_type' in slim.records[0]!, false);
+  assert.equal('exp' in slim.records[0]!, false);
+  assert.equal(slim.records[0]!.inc, 1000000);
+  assert.equal(slim.records[0]!.note, '5월 조합비');
+
+  assert.equal('inc' in slim.records[1]!, false);
+  assert.equal('attr_ym' in slim.records[1]!, false);
+  assert.equal('note' in slim.records[1]!, false);
+  assert.equal(slim.records[1]!.exp, 50000);
+  assert.equal(slim.records[1]!.exp_type, '식비·다과');
+
+  // Source projection untouched
+  assert.equal(pub.records[0]!.memo, '내부 확인 메모');
+  assert.equal(pub.records[0]!.unit_bal, 1000000);
+});
+
+test('회계 대시보드 SSR KPI·집계표, 경량 public_ledger.js, 공통 accounting-widgets.js 연동을 검증한다', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-acc-ssr-'));
+  try {
+    await createSiteFixture(tmpDir, { includeBylaws: false });
+    await buildSite({ projectRoot: tmpDir, currentYm: '2026-05' });
+
+    const siteDir = path.join(tmpDir, '_site');
+    const readBuilt = (rel: string) => fs.readFile(path.join(siteDir, ...rel.split('/')), 'utf8');
+
+    const dashHtml = await readBuilt('accounting/index.html');
+    // Real SSR KPI numbers rendered (no '-' placeholders)
+    assert.match(dashHtml, /id="kpi-open"[^>]*>0원<\/div>/);
+    assert.match(dashHtml, /id="kpi-inc"[^>]*>1,000,000원<\/div>/);
+    assert.match(dashHtml, /id="kpi-exp"[^>]*>120,000원<\/div>/);
+    assert.match(dashHtml, /id="kpi-tr"[^>]*>0원<\/div>/);
+    assert.match(dashHtml, /id="kpi-end"[^>]*>880,000원<\/div>/);
+    assert.match(dashHtml, /id="kpi-end-sub"[^>]*>이월 조정 \+0 · 2건<\/div>/);
+    // SSR filter options & summary table
+    assert.match(dashHtml, /<option value="2026" selected>2026년<\/option>/);
+    assert.match(dashHtml, /<option value="본부">본부<\/option>/);
+    assert.match(dashHtml, /<option value="일반회계">일반회계<\/option>/);
+    assert.match(dashHtml, /id="summary-tbody">[\s\S]*성명서·리플렛·공고[\s\S]*120,000원/);
+    assert.match(dashHtml, /assets\/accounting-widgets\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+
+    // Slim client public_ledger.js excludes memo & unit_bal while public_ledger.json keeps full schema
+    const ledgerJs = await readBuilt('accounting/data/public_ledger.js');
+    assert.ok(!ledgerJs.includes('"memo"'));
+    assert.ok(!ledgerJs.includes('"unit_bal"'));
+    assert.ok(ledgerJs.includes('HQ-2026-901'));
+    const ledgerJson = await readBuilt('accounting/data/public_ledger.json');
+    assert.ok(ledgerJson.includes('"unit_bal"'));
+
+    // Annual report & reports index use shared accounting-widgets.js with zero inline body scripts
+    const annualHtml = await readBuilt('accounting/reports/annual/2026.html');
+    assert.match(annualHtml, /assets\/accounting-widgets\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    assert.match(annualHtml, /id="annual-waffle"[^>]*data-sync-readout="annual-readout-waffle"/);
+    assert.match(annualHtml, /id="annual-exptype"[^>]*data-sync-readout="annual-readout-exptype"/);
+    const annualBody = annualHtml.slice(annualHtml.indexOf('<body>'));
+    assert.ok(!/<script(?:\s[^>]*)?>[\s\S]+?<\/script>/.test(annualBody.replace(/<script\s[^>]*src="[^"]+"[^>]*><\/script>/g, '')));
+
+    const reportsIdxHtml = await readBuilt('accounting/reports/index.html');
+    assert.match(reportsIdxHtml, /assets\/accounting-widgets\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    const reportsBody = reportsIdxHtml.slice(reportsIdxHtml.indexOf('<body>'));
+    assert.ok(!/<script(?:\s[^>]*)?>[\s\S]+?<\/script>/.test(reportsBody.replace(/<script\s[^>]*src="[^"]+"[^>]*><\/script>/g, '')));
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
