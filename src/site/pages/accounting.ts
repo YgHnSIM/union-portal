@@ -25,8 +25,10 @@ import {
   escapeHtml,
   fmtMan,
   fmtWon,
+  hashedSiteHref,
   renderAccountingSubnav,
   renderPageShell,
+  writeHashedSiteAsset,
 } from '../shell.js';
 import {
   type CoaConfigJson,
@@ -71,15 +73,17 @@ export function buildAccountingPages(
     'accounting/data/public_ledger.json',
     JSON.stringify(ledger, null, 2) + '\n',
   );
-  writeOutFile(
+  writeHashedSiteAsset(
     outDir,
     'accounting/data/public_ledger.js',
     `window.__PUBLIC_LEDGER__ = ${JSON.stringify(ledger).replace(/</g, '\\u003c')};\n`,
+    assets,
   );
-  writeOutFile(
+  writeHashedSiteAsset(
     outDir,
     'accounting/data/public_links.js',
     `window.__PUBLIC_DOC_LINKS__ = ${JSON.stringify(publicLinks).replace(/</g, '\\u003c')};\n`,
+    assets,
   );
 
   // Links index for monthly reports too
@@ -246,12 +250,13 @@ export function buildAccountingPages(
         prefix,
         baseUrl,
         assets,
+        styles: ['accounting-charts'],
         subnavHtml: renderAccountingSubnav('', 'dashboard'),
         bodyHtml,
         extraScriptsHtml: [
-          `<script src="${escapeAttr(assetHref(prefix, 'vendor/chart.umd.min.js', assets))}"></script>`,
-          '<script src="data/public_ledger.js"></script>',
-          `<script src="${escapeAttr(assetHref(prefix, 'dashboard.js', assets))}"></script>`,
+          `<script src="${escapeAttr(assetHref(prefix, 'vendor/chart.umd.min.js', assets))}" defer></script>`,
+          `<script src="${escapeAttr(hashedSiteHref('data/public_ledger.js', 'accounting/data/public_ledger.js', assets))}" defer></script>`,
+          `<script src="${escapeAttr(assetHref(prefix, 'dashboard.js', assets))}" defer></script>`,
         ].join('\n'),
       }),
     );
@@ -323,9 +328,9 @@ export function buildAccountingPages(
         subnavHtml: renderAccountingSubnav('', 'ledger'),
         bodyHtml,
         extraScriptsHtml: [
-          '<script src="data/public_ledger.js"></script>',
-          '<script src="data/public_links.js"></script>',
-          `<script src="${escapeAttr(assetHref(prefix, 'ledger.js', assets))}"></script>`,
+          `<script src="${escapeAttr(hashedSiteHref('data/public_ledger.js', 'accounting/data/public_ledger.js', assets))}" defer></script>`,
+          `<script src="${escapeAttr(hashedSiteHref('data/public_links.js', 'accounting/data/public_links.js', assets))}" defer></script>`,
+          `<script src="${escapeAttr(assetHref(prefix, 'ledger.js', assets))}" defer></script>`,
         ].join('\n'),
       }),
     );
@@ -520,11 +525,12 @@ export function buildAccountingPages(
         prefix,
         baseUrl,
         assets,
+        styles: ['coa'],
         subnavHtml: renderAccountingSubnav('', 'coa'),
         bodyHtml,
         extraScriptsHtml: [
-          `<script src="${escapeAttr(assetHref(prefix, 'coa-tabs.js', assets))}"></script>`,
-          `<script src="${escapeAttr(assetHref(prefix, 'coa-map.js', assets))}"></script>`,
+          `<script src="${escapeAttr(assetHref(prefix, 'coa-tabs.js', assets))}" defer></script>`,
+          `<script src="${escapeAttr(assetHref(prefix, 'coa-map.js', assets))}" defer></script>`,
         ].join('\n'),
       }),
     );
@@ -1126,6 +1132,7 @@ export function buildAccountingPages(
         prefix,
         baseUrl,
         assets,
+        styles: ['accounting-charts'],
         subnavHtml: renderAccountingSubnav('../../', 'reports'),
         bodyHtml,
         extraScriptsHtml: annualScript,
@@ -1364,6 +1371,7 @@ export function buildAccountingPages(
         prefix,
         baseUrl,
         assets,
+        styles: ['accounting-charts'],
         subnavHtml: renderAccountingSubnav('../', 'reports'),
         bodyHtml,
         extraScriptsHtml: toggleScript,

@@ -10,9 +10,28 @@ export type TopAxis = 'home' | 'archive' | 'accounting' | 'union';
 export type AccountingSection = 'dashboard' | 'ledger' | 'coa' | 'reports';
 export type UnionSection = 'org' | 'bylaws-guide' | 'bylaws';
 
+export type PortalStyleSlice =
+  | 'home'
+  | 'accounting-charts'
+  | 'coa'
+  | 'branch-settlements'
+  | 'document-tools'
+  | 'archive'
+  | 'bylaws'
+  | 'bylaws-review'
+  | 'history'
+  | 'newsletter';
+
+export type PortalFontProfile = 'statement' | 'serif';
+
 export interface AssetManifest {
   hashes: Map<string, string>;
 }
+
+const PRETENDARD_STYLESHEET_URL =
+  'https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css';
+const IBM_PLEX_KR_STYLESHEET_URL =
+  'https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap';
 
 export function escapeHtml(value: unknown): string {
   return String(value ?? '').replace(/[&<>"']/g, (ch) => {
@@ -63,6 +82,92 @@ export function computePrefixForRoute(route: string): string {
   return '../'.repeat(depth);
 }
 
+/**
+ * Zero-dependency, spec-safe CSS minifier (strips non-license comments and redundant
+ * whitespace while preserving strings, url(), calc(), color-mix(), and @container expressions).
+ */
+export function minifyCss(source: string): string {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
+  let pendingSpace = false;
+
+  const isPunctToStripBefore = (ch: string): boolean =>
+    ch === '{' || ch === '}' || ch === ';' || ch === ',';
+
+  for (let i = 0; i < source.length; i += 1) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+
+    if (quote) {
+      out += ch;
+      if (ch === '\\' && next !== undefined) {
+        out += next;
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+
+    // Strip /* ... */ comments (preserve /*! ... */ license banners)
+    if (ch === '/' && next === '*') {
+      const keep = source[i + 2] === '!';
+      const end = source.indexOf('*/', i + 2);
+      const stop = end === -1 ? source.length : end + 2;
+      if (keep) {
+        if (pendingSpace && out.length > 0) out += ' ';
+        out += source.slice(i, stop);
+      }
+      pendingSpace = false;
+      i = stop - 1;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      if (pendingSpace && out.length > 0) {
+        const last = out[out.length - 1]!;
+        if (!isPunctToStripBefore(last) && last !== ':' && last !== '(') {
+          out += ' ';
+        }
+      }
+      pendingSpace = false;
+      quote = ch;
+      out += ch;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      pendingSpace = true;
+      continue;
+    }
+
+    if (ch === '(') parenDepth += 1;
+    else if (ch === ')' && parenDepth > 0) parenDepth -= 1;
+
+    // Drop trailing semicolon right before closing brace
+    if (ch === '}' && out.endsWith(';')) {
+      out = out.slice(0, -1);
+    }
+
+    if (pendingSpace && out.length > 0) {
+      const last = out[out.length - 1]!;
+      const stripAround =
+        parenDepth === 0 &&
+        (isPunctToStripBefore(last) ||
+          isPunctToStripBefore(ch) ||
+          (last === ':' && ch !== ':'));
+      if (!stripAround && last !== '(' && ch !== ')') {
+        out += ' ';
+      }
+    }
+    pendingSpace = false;
+    out += ch;
+  }
+
+  return out.trim() + '\n';
+}
+
 export function copyAndHashAssets(
   srcAssetsDir: string,
   destAssetsDir: string,
@@ -80,7 +185,13 @@ export function copyAndHashAssets(
         walk(srcPath, relPosix);
       } else if (entry.isFile()) {
         fs.mkdirSync(path.dirname(destPath), { recursive: true });
-        const buf = fs.readFileSync(srcPath);
+        let buf: Buffer;
+        if (entry.name.endsWith('.css') && !entry.name.endsWith('.min.css')) {
+          const minified = minifyCss(fs.readFileSync(srcPath, 'utf8'));
+          buf = Buffer.from(minified, 'utf8');
+        } else {
+          buf = fs.readFileSync(srcPath);
+        }
         fs.writeFileSync(destPath, buf);
         const digest = createHash('sha256').update(buf).digest('hex').slice(0, 12);
         hashes.set(relPosix, digest);
@@ -92,6 +203,36 @@ export function copyAndHashAssets(
     walk(srcAssetsDir, '');
   }
   return { hashes };
+}
+
+/**
+ * Writes a generated site file (e.g. accounting/data/public_ledger.js) and registers its
+ * content digest in AssetManifest so callers can emit cache-busted ?v=<hash> URLs.
+ */
+export function writeHashedSiteAsset(
+  outDir: string,
+  relPosix: string,
+  content: string,
+  assets: AssetManifest,
+): string {
+  const normalized = relPosix.replace(/\\/g, '/').replace(/^\/+/, '');
+  const fullPath = path.join(outDir, ...normalized.split('/'));
+  fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+  const buf = Buffer.from(content, 'utf8');
+  fs.writeFileSync(fullPath, buf);
+  const digest = createHash('sha256').update(buf).digest('hex').slice(0, 12);
+  assets.hashes.set(normalized, digest);
+  return digest;
+}
+
+export function hashedSiteHref(
+  relHref: string,
+  manifestKey: string,
+  assets: AssetManifest,
+): string {
+  const normalized = manifestKey.replace(/\\/g, '/').replace(/^\/+/, '');
+  const hash = assets.hashes.get(normalized);
+  return hash ? `${relHref}?v=${hash}` : relHref;
 }
 
 export function assetHref(
@@ -116,8 +257,72 @@ export function canonicalUrlForRoute(route: string, baseUrl: string): string {
   return `${cleanBase}/${norm}`;
 }
 
-const FOUC_THEME_SCRIPT =
-  '<script>(function(){try{var s=localStorage.getItem("color-scheme");if(s==="light"||s==="dark"){document.querySelector(\'meta[name="color-scheme"]\').content=s;document.documentElement.dataset.theme=s;}else{var d=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=d;}}catch(_){}})();</script>';
+export function renderThemeFoucScript(extraInsideTry = ''): string {
+  return `<script>(function(){try{var s=localStorage.getItem("color-scheme");var m=document.querySelector('meta[name="color-scheme"]');if(s==="light"||s==="dark"){if(m)m.content=s;document.documentElement.dataset.theme=s;}else{if(m)m.content="light dark";var d=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";document.documentElement.dataset.theme=d;}${extraInsideTry}}catch(_){}})();</script>`;
+}
+
+export interface SharedHeadMetaOptions {
+  title: string;
+  description: string;
+  route: string;
+  prefix: string;
+  baseUrl: string;
+  assets: AssetManifest;
+  robots?: string;
+  ogType?: 'website' | 'article';
+  publishedTime?: string;
+  modifiedTime?: string;
+  keywords?: string[];
+  includeTwitterCard?: boolean;
+  ogLocale?: string;
+}
+
+export function renderSharedHeadMeta(opts: SharedHeadMetaOptions): string {
+  const canonical = canonicalUrlForRoute(opts.route, opts.baseUrl);
+  const ogImage = `${opts.baseUrl}/assets/social-card.png`;
+  const fav32 = assetHref(opts.prefix, 'favicon-32.png', opts.assets);
+  const fav192 = assetHref(opts.prefix, 'favicon-192.png', opts.assets);
+
+  const metaRobots = opts.robots
+    ? `\n  <meta name="robots" content="${escapeAttr(opts.robots)}">`
+    : '';
+  const metaKeywords =
+    opts.keywords && opts.keywords.length > 0
+      ? `\n  <meta name="keywords" content="${escapeAttr(opts.keywords.join(', '))}">`
+      : '';
+  const metaLocale = opts.ogLocale
+    ? `\n  <meta property="og:locale" content="${escapeAttr(opts.ogLocale)}">`
+    : '';
+  const metaPub = opts.publishedTime
+    ? `\n  <meta property="article:published_time" content="${escapeAttr(opts.publishedTime)}">`
+    : '';
+  const metaMod = opts.modifiedTime
+    ? `\n  <meta property="article:modified_time" content="${escapeAttr(opts.modifiedTime)}">`
+    : '';
+  const twitterTags =
+    opts.includeTwitterCard === false
+      ? ''
+      : `\n  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${escapeAttr(opts.title)}">
+  <meta name="twitter:description" content="${escapeAttr(opts.description)}">
+  <meta name="twitter:image" content="${escapeAttr(ogImage)}">`;
+
+  return `  <meta name="description" content="${escapeAttr(opts.description)}">${metaRobots}${metaKeywords}
+  <link rel="canonical" href="${escapeAttr(canonical)}">${metaLocale}
+  <meta property="og:site_name" content="우체국물류지원단 물류노동조합">
+  <meta property="og:type" content="${opts.ogType ?? 'website'}">
+  <meta property="og:title" content="${escapeAttr(opts.title)}">
+  <meta property="og:description" content="${escapeAttr(opts.description)}">
+  <meta property="og:url" content="${escapeAttr(canonical)}">
+  <meta property="og:image" content="${escapeAttr(ogImage)}">${metaPub}${metaMod}${twitterTags}
+  <link rel="icon" type="image/png" sizes="32x32" href="${escapeAttr(fav32)}">
+  <link rel="icon" type="image/png" sizes="192x192" href="${escapeAttr(fav192)}">`;
+}
+
+export function renderPretendardFontTags(): string {
+  return `  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="stylesheet" href="${PRETENDARD_STYLESHEET_URL}">`;
+}
 
 export interface RenderShellOptions {
   title: string;
@@ -133,6 +338,8 @@ export interface RenderShellOptions {
   modifiedTime?: string;
   keywords?: string[];
   jsonLd?: Record<string, unknown>;
+  styles?: ReadonlyArray<PortalStyleSlice>;
+  fonts?: ReadonlyArray<PortalFontProfile>;
   extraHeadHtml?: string;
   subnavHtml?: string;
   bodyHtml: string;
@@ -179,12 +386,8 @@ export function renderUnionBrandLockup(
 export function renderPageShell(opts: RenderShellOptions): string {
   const baseUrl = (opts.baseUrl ?? SITE_BASE_URL).replace(/\/+$/, '');
   const prefix = opts.prefix ?? computePrefixForRoute(opts.route);
-  const canonical = canonicalUrlForRoute(opts.route, baseUrl);
-  const ogImage = `${baseUrl}/assets/social-card.png`;
   const appCss = assetHref(prefix, 'app.css', opts.assets);
   const navJs = assetHref(prefix, 'nav.js', opts.assets);
-  const fav32 = assetHref(prefix, 'favicon-32.png', opts.assets);
-  const fav192 = assetHref(prefix, 'favicon-192.png', opts.assets);
 
   const navItems: Array<{ key: TopAxis; label: string; href: string; cls?: string }> = [
     { key: 'home', label: '홈', href: `${prefix}index.html` },
@@ -206,22 +409,38 @@ export function renderPageShell(opts: RenderShellOptions): string {
     })
     .join('\n');
 
-  const metaRobots = opts.robots
-    ? `\n  <meta name="robots" content="${escapeAttr(opts.robots)}">`
-    : '';
-  const metaKeywords =
-    opts.keywords && opts.keywords.length > 0
-      ? `\n  <meta name="keywords" content="${escapeAttr(opts.keywords.join(', '))}">`
-      : '';
-  const metaPub = opts.publishedTime
-    ? `\n  <meta property="article:published_time" content="${escapeAttr(opts.publishedTime)}">`
-    : '';
-  const metaMod = opts.modifiedTime
-    ? `\n  <meta property="article:modified_time" content="${escapeAttr(opts.modifiedTime)}">`
-    : '';
+  const fontSet = new Set(opts.fonts ?? []);
+  const fontLines: string[] = [renderPretendardFontTags()];
+  if (fontSet.has('statement')) {
+    fontLines.push(
+      '  <link rel="preconnect" href="https://fonts.googleapis.com">',
+      '  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>',
+      `  <link rel="stylesheet" href="${IBM_PLEX_KR_STYLESHEET_URL}">`,
+    );
+  }
+  if (fontSet.has('serif')) {
+    fontLines.push(
+      '  <link rel="preconnect" href="https://hangeul.pstatic.net" crossorigin>',
+      `  <link rel="stylesheet" href="${escapeAttr(assetHref(prefix, 'font-maruburi.css', opts.assets))}">`,
+    );
+  }
+
+  const styleLines: string[] = [
+    `  <link rel="stylesheet" href="${escapeAttr(appCss)}">`,
+  ];
+  const seenStyles = new Set<PortalStyleSlice>();
+  for (const slice of opts.styles ?? []) {
+    if (seenStyles.has(slice)) continue;
+    seenStyles.add(slice);
+    styleLines.push(
+      `  <link rel="stylesheet" href="${escapeAttr(assetHref(prefix, `${slice}.css`, opts.assets))}">`,
+    );
+  }
+
   const jsonLdScript = opts.jsonLd
     ? `\n  <script type="application/ld+json">${JSON.stringify(opts.jsonLd).replace(/<\//g, '<\\/')}</script>`
     : '';
+  const extraHead = opts.extraHeadHtml ? `\n  ${opts.extraHeadHtml}` : '';
 
   return `<!DOCTYPE html>
 <html lang="ko">
@@ -229,30 +448,23 @@ export function renderPageShell(opts: RenderShellOptions): string {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="light dark">
-  ${FOUC_THEME_SCRIPT}
+  ${renderThemeFoucScript()}
   <title>${escapeHtml(opts.title)} — 우체국물류지원단 물류노동조합</title>
-  <meta name="description" content="${escapeAttr(opts.description)}">${metaRobots}${metaKeywords}
-  <link rel="canonical" href="${escapeAttr(canonical)}">
-  <meta property="og:site_name" content="우체국물류지원단 물류노동조합">
-  <meta property="og:type" content="${opts.ogType ?? 'website'}">
-  <meta property="og:title" content="${escapeAttr(opts.title)}">
-  <meta property="og:description" content="${escapeAttr(opts.description)}">
-  <meta property="og:url" content="${escapeAttr(canonical)}">
-  <meta property="og:image" content="${escapeAttr(ogImage)}">${metaPub}${metaMod}
-  <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="${escapeAttr(opts.title)}">
-  <meta name="twitter:description" content="${escapeAttr(opts.description)}">
-  <meta name="twitter:image" content="${escapeAttr(ogImage)}">
-  <link rel="icon" type="image/png" sizes="32x32" href="${escapeAttr(fav32)}">
-  <link rel="icon" type="image/png" sizes="192x192" href="${escapeAttr(fav192)}">
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-  <link rel="preconnect" href="https://hangeul.pstatic.net" crossorigin>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">${jsonLdScript}
-  <link rel="stylesheet" href="${escapeAttr(appCss)}">
-  ${opts.extraHeadHtml ?? ''}
+${renderSharedHeadMeta({
+  title: opts.title,
+  description: opts.description,
+  route: opts.route,
+  prefix,
+  baseUrl,
+  assets: opts.assets,
+  robots: opts.robots,
+  ogType: opts.ogType,
+  publishedTime: opts.publishedTime,
+  modifiedTime: opts.modifiedTime,
+  keywords: opts.keywords,
+})}
+${fontLines.join('\n')}${jsonLdScript}
+${styleLines.join('\n')}${extraHead}
 </head>
 <body>
 <a class="skip-link" href="#main-content">본문으로 바로가기</a>
@@ -317,7 +529,7 @@ ${menuLinks}
     </nav>
   </div>
 </footer>
-<script src="${escapeAttr(navJs)}"></script>
+<script src="${escapeAttr(navJs)}" defer></script>
 ${opts.extraScriptsHtml ?? ''}
 </body>
 </html>

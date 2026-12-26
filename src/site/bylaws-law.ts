@@ -472,6 +472,7 @@ export function buildBylawsLawHtml(
     baseUrl,
     assets,
     robots: 'noindex,follow',
+    styles: ['bylaws', 'bylaws-review', 'document-tools'],
     subnavHtml: renderUnionSubnav('', null),
     bodyHtml,
     extraScriptsHtml: [

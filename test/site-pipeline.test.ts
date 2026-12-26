@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { computePrivacyHashes } from '../src/domain/privacy.js';
 import { buildSite } from '../src/site/build-site.js';
 import { generateRedirects } from '../src/site/generate-redirects.js';
+import { minifyCss } from '../src/site/shell.js';
 import { validateSite } from '../src/site/validate-site.js';
 import { FileSystemContentSource } from '../src/storage/content-source.js';
 
@@ -1141,6 +1142,128 @@ test('외부감사(kind=external, roleScope=auditor)는 /union/index.html에 소
         (e) => e.includes('union/bylaws.html') && e.includes('박*수'),
       ),
     );
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test('minifyCss는 calc/color-mix/@container/문자열/라이선스 주석을 보존하면서 공백과 일반 주석을 축소한다', () => {
+  const input = `
+    /*! keep-license */
+    /* strip-comment */
+    @layer components {
+      .box {
+        width: calc(50% - 0.5rem);
+        border: 1px solid color-mix(in oklab, var(--a) 18%, transparent);
+        content: "a : b { c };";
+        background: url('https://example.com/a.woff2') no-repeat;
+      }
+      @container main-panel (inline-size < 620px) {
+        .box::before { color: red; }
+      }
+    }
+  `;
+  const min = minifyCss(input);
+  assert.ok(min.includes('/*! keep-license */'));
+  assert.ok(!min.includes('strip-comment'));
+  assert.ok(min.includes('calc(50% - 0.5rem)'));
+  assert.ok(min.includes('color-mix(in oklab, var(--a) 18%, transparent)'));
+  assert.ok(min.includes('content:"a : b { c };"'));
+  assert.ok(min.includes("url('https://example.com/a.woff2')"));
+  assert.ok(min.includes('@container main-panel (inline-size < 620px)'));
+  assert.ok(min.includes('.box::before{color:red}'));
+  assert.ok(min.length < input.length);
+});
+
+test('페이지별 CSS 슬라이스, 조건부 폰트, 데이터 스크립트 캐시 해시 및 defer 속성을 검증한다', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-shell-slices-'));
+  try {
+    await createSiteFixture(tmpDir);
+    await buildSite({ projectRoot: tmpDir, currentYm: '2026-05' });
+
+    const siteDir = path.join(tmpDir, '_site');
+    const readBuilt = (rel: string) => fs.readFile(path.join(siteDir, ...rel.split('/')), 'utf8');
+
+    const homeHtml = await readBuilt('index.html');
+    assert.match(homeHtml, /assets\/app\.css\?v=[0-9a-f]{12}/);
+    assert.match(homeHtml, /assets\/home\.css\?v=[0-9a-f]{12}/);
+    assert.ok(!homeHtml.includes('bylaws.css'));
+    assert.ok(!homeHtml.includes('bylaws-review.css'));
+    assert.ok(!homeHtml.includes('accounting-charts.css'));
+    assert.ok(!homeHtml.includes('fonts.googleapis.com'));
+    assert.ok(!homeHtml.includes('font-maruburi.css'));
+    assert.ok(!homeHtml.includes('hangeul.pstatic.net'));
+    assert.match(homeHtml, /<script src="assets\/nav\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+
+    const dashHtml = await readBuilt('accounting/index.html');
+    assert.match(dashHtml, /assets\/accounting-charts\.css\?v=[0-9a-f]{12}/);
+    assert.match(dashHtml, /<script src="\.\.\/assets\/vendor\/chart\.umd\.min\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    assert.match(dashHtml, /<script src="data\/public_ledger\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    assert.match(dashHtml, /<script src="\.\.\/assets\/dashboard\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    assert.ok(!dashHtml.includes('fonts.googleapis.com'));
+
+    const ledgerHtml = await readBuilt('accounting/ledger.html');
+    assert.ok(!ledgerHtml.includes('accounting-charts.css'));
+    assert.match(ledgerHtml, /<script src="data\/public_ledger\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    assert.match(ledgerHtml, /<script src="data\/public_links\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    assert.match(ledgerHtml, /<script src="\.\.\/assets\/ledger\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+
+    const coaHtml = await readBuilt('accounting/coa.html');
+    assert.match(coaHtml, /assets\/coa\.css\?v=[0-9a-f]{12}/);
+    assert.match(coaHtml, /assets\/coa-tabs\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+    assert.match(coaHtml, /assets\/coa-map\.js\?v=[0-9a-f]{12}" defer><\/script>/);
+
+    const monthlyHtml = await readBuilt('accounting/reports/monthly/2026-05.html');
+    assert.match(monthlyHtml, /assets\/app\.css\?v=[0-9a-f]{12}/);
+    assert.ok(!monthlyHtml.includes('accounting-charts.css'));
+    assert.ok(!monthlyHtml.includes('fonts.googleapis.com'));
+
+    const stmtHtml = await readBuilt('archive/statement/202605_test.html');
+    assert.match(stmtHtml, /assets\/archive\.css\?v=[0-9a-f]{12}/);
+    assert.match(stmtHtml, /assets\/document-tools\.css\?v=[0-9a-f]{12}/);
+    assert.ok(stmtHtml.includes('fonts.googleapis.com'));
+    assert.ok(stmtHtml.includes('IBM+Plex+Sans+KR'));
+    assert.ok(!stmtHtml.includes('font-maruburi.css'));
+
+    const bylawsGuideHtml = await readBuilt('union/bylaws-guide.html');
+    assert.match(bylawsGuideHtml, /assets\/bylaws\.css\?v=[0-9a-f]{12}/);
+    assert.ok(!bylawsGuideHtml.includes('font-maruburi.css'));
+    assert.ok(!bylawsGuideHtml.includes('fonts.googleapis.com'));
+
+    const bylawsFullHtml = await readBuilt('union/bylaws.html');
+    assert.match(bylawsFullHtml, /assets\/bylaws\.css\?v=[0-9a-f]{12}/);
+    assert.match(bylawsFullHtml, /assets\/document-tools\.css\?v=[0-9a-f]{12}/);
+    assert.match(bylawsFullHtml, /assets\/font-maruburi\.css\?v=[0-9a-f]{12}/);
+    assert.ok(bylawsFullHtml.includes('hangeul.pstatic.net'));
+    assert.ok(!bylawsFullHtml.includes('fonts.googleapis.com'));
+
+    const bylawsRevFullHtml = await readBuilt('union/bylaws-revision-full.html');
+    assert.match(bylawsRevFullHtml, /assets\/bylaws-review\.css\?v=[0-9a-f]{12}/);
+    assert.match(bylawsRevFullHtml, /assets\/font-maruburi\.css\?v=[0-9a-f]{12}/);
+
+    // Every emitted CSS file is minified smaller than source and has balanced braces
+    const builtAssetsDir = path.join(siteDir, 'assets');
+    for (const name of await fs.readdir(builtAssetsDir)) {
+      if (!name.endsWith('.css') || name.endsWith('.min.css')) continue;
+      const srcCss = await fs.readFile(path.join(tmpDir, 'web', 'assets', name), 'utf8');
+      const outCss = await fs.readFile(path.join(builtAssetsDir, name), 'utf8');
+      assert.ok(outCss.length < srcCss.length, `${name} should be minified`);
+      let depth = 0;
+      let quote: string | null = null;
+      for (let i = 0; i < outCss.length; i += 1) {
+        const ch = outCss[i]!;
+        if (quote) {
+          if (ch === '\\') i += 1;
+          else if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '{') depth += 1;
+        else if (ch === '}') depth -= 1;
+      }
+      assert.equal(depth, 0, `${name} must have balanced braces`);
+      assert.equal(quote, null, `${name} must have balanced quotes`);
+    }
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }

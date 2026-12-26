@@ -298,6 +298,7 @@ export function buildArchiveIndexPages(
       prefix,
       baseUrl,
       assets,
+      styles: ['archive'],
       bodyHtml,
       extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'archive-filter.js', assets))}" defer></script>`,
     });
@@ -519,6 +520,7 @@ export function buildArchiveDetailPages(
           datePublished: doc.dates.publishedOn,
           dateModified: doc.dates.modifiedOn,
         },
+        styles: ['archive', 'document-tools'],
         bodyHtml,
         extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'document-tools.js', assets))}" defer></script>`,
       });
@@ -605,6 +607,8 @@ export function buildArchiveDetailPages(
         publishedTime: doc.dates.publishedOn,
         modifiedTime: doc.dates.modifiedOn,
         keywords: topicLabels,
+        styles: ['archive', 'document-tools'],
+        fonts: ['statement'],
         extraHeadHtml: '<style>@media print { @page { size: 420mm 594mm; margin: 10mm 15mm; } }</style>',
         bodyHtml,
         extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'document-tools.js', assets))}" defer></script>`,
@@ -619,7 +623,6 @@ export function buildArchiveDetailPages(
         throw new Error(`소식지 원본 HTML이 없습니다: ${doc.id}`);
       }
       const rawHtml = fs.readFileSync(srcPath, 'utf8').replace(/^\uFEFF/, '');
-      const nlCssHref = assetHref(prefix, 'newsletter.css', assets);
       const { innerHtml: mainInnerHtml } = extractMainElementInnerHtml(rawHtml, srcPath);
 
       const nlDate = primaryDateOf(doc) || doc.id;
@@ -651,7 +654,7 @@ export function buildArchiveDetailPages(
         publishedTime: doc.dates.publishedOn,
         modifiedTime: doc.dates.modifiedOn,
         keywords: topicLabels,
-        extraHeadHtml: `<link rel="stylesheet" href="${escapeAttr(nlCssHref)}">`,
+        styles: ['archive', 'newsletter'],
         bodyHtml,
       });
       writeOutFile(outDir, doc.route, htmlOut);
@@ -695,7 +698,8 @@ export function buildArchiveDetailPages(
           publishedTime: doc.dates.publishedOn,
           modifiedTime: doc.dates.modifiedOn,
           keywords: topicLabels,
-          extraHeadHtml: `<link rel="stylesheet" href="${escapeAttr(assetHref(prefix, 'history.css', assets))}">`,
+          styles: ['archive', 'document-tools', 'history'],
+          fonts: ['statement'],
           bodyHtml,
           extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'document-tools.js', assets))}" defer></script>`,
         });
@@ -741,6 +745,7 @@ export function buildArchiveDetailPages(
         publishedTime: doc.dates.publishedOn,
         modifiedTime: doc.dates.modifiedOn,
         keywords: topicLabels,
+        styles: ['archive', 'document-tools'],
         bodyHtml,
         extraScriptsHtml: `<script src="${escapeAttr(assetHref(prefix, 'document-tools.js', assets))}" defer></script>`,
       });
@@ -798,14 +803,7 @@ export function buildArchiveDetailPages(
       .filter(Boolean)
       .join('\n');
 
-    const extraHeadHtml = [
-      inlineStyles,
-      isHistoryFeature
-        ? `<link rel="stylesheet" href="${escapeAttr(assetHref(prefix, 'history.css', assets))}">`
-        : '',
-    ]
-      .filter(Boolean)
-      .join('\n');
+    const extraHeadHtml = inlineStyles || undefined;
 
     const htmlOut = renderPageShell({
       title: doc.title,
@@ -820,6 +818,10 @@ export function buildArchiveDetailPages(
       publishedTime: doc.dates.publishedOn,
       modifiedTime: doc.dates.modifiedOn,
       keywords: topicLabels,
+      styles: isHistoryFeature
+        ? ['archive', 'document-tools', 'history']
+        : ['archive', 'document-tools'],
+      fonts: isHistoryFeature ? ['statement'] : undefined,
       extraHeadHtml,
       bodyHtml,
       extraScriptsHtml: extraScripts,

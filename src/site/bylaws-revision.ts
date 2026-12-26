@@ -767,6 +767,7 @@ export function buildBylawsRevisionDiffHtml(
     baseUrl,
     assets,
     robots: 'noindex,follow',
+    styles: ['bylaws', 'bylaws-review', 'document-tools'],
     subnavHtml: renderUnionSubnav('', null),
     bodyHtml,
     extraScriptsHtml: [
@@ -1033,6 +1034,8 @@ export function buildBylawsRevisionFullHtml(
     baseUrl,
     assets,
     robots: 'noindex,follow',
+    styles: ['bylaws', 'bylaws-review', 'document-tools'],
+    fonts: ['serif'],
     subnavHtml: renderUnionSubnav('', null),
     bodyHtml,
     extraScriptsHtml: [

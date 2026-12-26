@@ -641,6 +641,7 @@ export function buildBylawsGuideHtml(
     prefix,
     baseUrl,
     assets,
+    styles: ['bylaws'],
     subnavHtml: renderUnionSubnav('', 'bylaws-guide'),
     bodyHtml,
   });
@@ -869,6 +870,8 @@ export function buildBylawsFullHtml(
     prefix,
     baseUrl,
     assets,
+    styles: ['bylaws', 'document-tools'],
+    fonts: ['serif'],
     subnavHtml: renderUnionSubnav('', 'bylaws'),
     bodyHtml,
     extraScriptsHtml: [

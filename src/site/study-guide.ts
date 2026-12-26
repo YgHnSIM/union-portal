@@ -12,10 +12,12 @@ import {
   type AssetManifest,
   SITE_BASE_URL,
   assetHref,
-  canonicalUrlForRoute,
   computePrefixForRoute,
   escapeAttr,
   escapeHtml,
+  renderPretendardFontTags,
+  renderSharedHeadMeta,
+  renderThemeFoucScript,
   renderUnionEmblemSvg,
 } from './shell.js';
 import { writeOutFile } from './site-context.js';
@@ -146,12 +148,8 @@ export function renderStudyGuideHtml(params: {
   const { manifest } = item;
   const baseUrl = (params.baseUrl ?? SITE_BASE_URL).replace(/\/+$/, '');
   const prefix = computePrefixForRoute(manifest.route);
-  const canonical = canonicalUrlForRoute(manifest.route, baseUrl);
-  const ogImage = `${baseUrl}/assets/social-card.png`;
   const studyCssHref = assetHref(prefix, 'study-guide.css', assets);
   const studyJsHref = assetHref(prefix, 'study-guide.js', assets);
-  const fav32 = assetHref(prefix, 'favicon-32.png', assets);
-  const fav192 = assetHref(prefix, 'favicon-192.png', assets);
 
   const parentHref = parentDoc
     ? `${prefix}${parentDoc.route}`
@@ -190,35 +188,8 @@ export function renderStudyGuideHtml(params: {
   const initialGlossaryHtml = renderInitialGlossaryDirectoryHtml(item);
   const referenceIndexHtml = renderReferenceIndexHtml(item);
 
-  const metaRobots = manifest.robots
-    ? `\n  <meta name="robots" content="${escapeAttr(manifest.robots)}">`
-    : '';
-
-  const foucScript = `<script>
-    (function(){
-      try {
-        var scheme = localStorage.getItem("color-scheme");
-        var meta = document.querySelector('meta[name="color-scheme"]');
-        if (scheme === "light" || scheme === "dark") {
-          if (meta) meta.content = scheme;
-          document.documentElement.dataset.theme = scheme;
-        } else {
-          if (meta) meta.content = "light dark";
-          var sysDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-          document.documentElement.dataset.theme = sysDark ? "dark" : "light";
-        }
-        var savedMode = localStorage.getItem("study-view-mode:${manifest.preset}");
-        var allowed = ${validModesJson};
-        if (savedMode && allowed.indexOf(savedMode) !== -1) {
-          document.documentElement.dataset.mode = savedMode;
-        }
-        var savedFont = localStorage.getItem("study-font-size");
-        if (savedFont === "md" || savedFont === "lg" || savedFont === "xl") {
-          document.documentElement.dataset.fontSize = savedFont;
-        }
-      } catch (_) {}
-    })();
-  </script>`;
+  const studyFoucExtra = `var savedMode=localStorage.getItem("study-view-mode:${manifest.preset}");var allowed=${validModesJson};if(savedMode&&allowed.indexOf(savedMode)!==-1){document.documentElement.dataset.mode=savedMode;}var savedFont=localStorage.getItem("study-font-size");if(savedFont==="md"||savedFont==="lg"||savedFont==="xl"){document.documentElement.dataset.fontSize=savedFont;}`;
+  const foucScript = renderThemeFoucScript(studyFoucExtra);
 
   const configPayload = {
     slug: manifest.slug,
@@ -234,24 +205,24 @@ export function renderStudyGuideHtml(params: {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="color-scheme" content="light dark">${metaRobots}
-  <meta name="description" content="${escapeAttr(manifest.subtitle)}">
-  <link rel="canonical" href="${escapeAttr(canonical)}">
-  <meta property="og:type" content="article">
-  <meta property="og:locale" content="ko_KR">
-  <meta property="og:site_name" content="우체국물류지원단 물류노동조합">
-  <meta property="og:title" content="${escapeAttr(manifest.title)}">
-  <meta property="og:description" content="${escapeAttr(manifest.subtitle)}">
-  <meta property="og:url" content="${escapeAttr(canonical)}">
-  <meta property="og:image" content="${escapeAttr(ogImage)}">
-  <link rel="icon" type="image/png" sizes="32x32" href="${escapeAttr(fav32)}">
-  <link rel="icon" type="image/png" sizes="192x192" href="${escapeAttr(fav192)}">
+  <meta name="color-scheme" content="light dark">
   ${foucScript}
   <title>${escapeHtml(manifest.title)} · 우체국물류지원단 물류노동조합 학습자료</title>
+${renderSharedHeadMeta({
+  title: manifest.title,
+  description: manifest.subtitle,
+  route: manifest.route,
+  prefix,
+  baseUrl,
+  assets,
+  robots: manifest.robots,
+  ogType: 'article',
+  ogLocale: 'ko_KR',
+  includeTwitterCard: false,
+})}
+${renderPretendardFontTags()}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-  <link href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="${escapeAttr(studyCssHref)}">
 </head>

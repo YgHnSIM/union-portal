@@ -606,6 +606,7 @@ export function buildBranchSettlementPages(
         prefix,
         baseUrl,
         assets,
+        styles: ['accounting-charts', 'branch-settlements'],
         subnavHtml: renderAccountingSubnav('../../', 'reports'),
         bodyHtml,
         extraScriptsHtml: filterScript,

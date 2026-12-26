@@ -216,6 +216,7 @@ export function buildUnionPages(
       prefix,
       baseUrl,
       assets,
+      styles: ['archive'],
       subnavHtml: bylawsDoc ? renderUnionSubnav('', 'org') : undefined,
       bodyHtml,
     }),

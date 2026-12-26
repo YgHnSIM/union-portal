@@ -214,6 +214,7 @@ export function buildPortalHomeHtml(
     route: 'index.html',
     baseUrl,
     assets,
+    styles: ['home'],
     jsonLd: {
       '@context': 'https://schema.org',
       '@type': 'Organization',
