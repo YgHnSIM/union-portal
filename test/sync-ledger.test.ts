@@ -19,8 +19,7 @@ const MIGRATIONS_DIR = path.resolve(
 
 test('원장 단방향 동기화는 upsert를 수행하며 document_ledger_links 참조 tx_id 누락 시 트랜잭션을 롤백한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-sync-'));
-  const dbPath = path.join(tmpDir, 'union.db');
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(':memory:');
 
   try {
     await migrateSqlite(conn.client, MIGRATIONS_DIR);

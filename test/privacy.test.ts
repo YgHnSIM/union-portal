@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { parseHtmlDocument } from '../src/domain/html-ast.js';
 import { DEFAULT_STRIP_TOKENS } from '../src/domain/person-normalizer.js';
 import {
   computePrivacyHashes,
+  createPrivacyVerifier,
   isPublicOfficialOn,
   sanitizeLedgerRecords,
   scanTextWithHashes,
@@ -425,4 +427,74 @@ test('verifyContentPrivacy는 HTML 제목 기반 재정 구역·DB 연락처·�
   );
   assert.equal(aliasFinance.length, 1);
   assert.equal(aliasFinance[0]!.type, 'finance_context_name');
+});
+
+test('createPrivacyVerifier 세션 메모이제이션과 단일 parseHtmlDocument AST 재사용이 정책별 결과를 동일하게 보장한다', () => {
+  const bundle = makePrivacyBundle();
+  const salt = 'session-cache-salt-9999';
+  const hashIndex = computePrivacyHashes(bundle, salt);
+  const officialsJson = {
+    officials: [
+      {
+        roleId: 'R-9001',
+        personId: 'M-9001',
+        kind: 'member' as const,
+        roleScope: 'executive' as const,
+        name: '홍길동',
+        org: '본조',
+        title: '위원장',
+        memberUnitCode: 'AY',
+        memberUnitName: '안양지부',
+        validFrom: '2025-01',
+        validTo: null,
+        isPrimary: true,
+      },
+    ],
+  };
+
+  const html = `<!DOCTYPE html><html><head><meta name="description" content="회의록 요약"></head><body>
+    <p>위원장 홍길동 발언 및 김철수 언급</p>
+    <section data-privacy-zone="finance"><p>홍길동 실비 30,000원</p></section>
+  </body></html>`;
+  const { ast, parseErrors } = parseHtmlDocument(html);
+  assert.equal(parseErrors.length, 0);
+
+  const session = createPrivacyVerifier({ officialsJson, hashIndex, salt });
+
+  // 1st call: tiered policy allows 홍길동 outside finance zone, blocks 김철수 & finance-zone 홍길동
+  const tieredFromSession = session.verify({
+    format: 'html',
+    content: html,
+    parsedAst: ast,
+    policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
+  });
+  const tieredOneShot = verifyContentPrivacy(
+    {
+      format: 'html',
+      content: html,
+      policy: { mode: 'tiered_public_activity', refDate: '2026-05-01' },
+    },
+    { officialsJson, hashIndex, salt },
+  );
+  assert.deepEqual(tieredFromSession, tieredOneShot);
+
+  // 2nd call on same session with zero_pii MUST NOT be poisoned by prior allowlist (홍길동 outside finance must fire!)
+  const zeroPiiFromSession = session.verify({
+    format: 'html',
+    content: html,
+    parsedAst: ast,
+    policy: { mode: 'zero_pii' },
+  });
+  assert.ok(
+    zeroPiiFromSession.some((f) => f.type === 'hash_match' && f.maskedToken === '홍*동'),
+    '세션 캐시가 이전 tiered 허용 정책에 오염되지 않고 zero_pii에서 홍길동을 탐지해야 합니다.',
+  );
+  assert.ok(
+    zeroPiiFromSession.some((f) => f.type === 'hash_match' && f.maskedToken === '김*수'),
+  );
+  assert.ok(
+    zeroPiiFromSession.some(
+      (f) => f.type === 'finance_context_name' && f.maskedToken === '홍*동',
+    ),
+  );
 });

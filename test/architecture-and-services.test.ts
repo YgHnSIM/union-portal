@@ -251,9 +251,8 @@ test('InMemoryContentSource는 파일시스템 없이 buildSiteRouteManifest·ge
 
 test('직책 공개 등급 가드, Blob 트랜잭션 보상 정리, 마스터 설정 동기화 및 문서-거래 연결 해제를 검증한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-arch-svc-'));
-  const dbPath = path.join(tmpDir, 'union.db');
   const rawDir = path.join(tmpDir, '_raw');
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(':memory:');
 
   try {
     await migrateSqlite(conn.client, MIGRATIONS_DIR);
@@ -418,9 +417,8 @@ test('직책 공개 등급 가드, Blob 트랜잭션 보상 정리, 마스터 �
 
 test('runPrivacyAudit는 읽기 전용(.env 미생성)이며 해시 누락·HTML 블록·회계 확장 검증을 정확히 수행한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-audit-'));
-  const dbPath = path.join(tmpDir, 'union.db');
   const rawDir = path.join(tmpDir, '_raw');
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(':memory:');
 
   try {
     await migrateSqlite(conn.client, MIGRATIONS_DIR);
@@ -645,9 +643,8 @@ test('회계 확장 검증(중복 txId·음수·#DIV/0!·수식) 및 연간 COA 
 
 test('exportDirectoryMarkdown은 외부감사(auditor)를 현 임기 임원 표에 소속 기관과 함께 포함하고 타노조 대표(external_rep)와 분리한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-md-officers-'));
-  const dbPath = path.join(tmpDir, 'union.db');
   const rawDir = path.join(tmpDir, '_raw');
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(':memory:');
 
   try {
     await migrateSqlite(conn.client, MIGRATIONS_DIR);

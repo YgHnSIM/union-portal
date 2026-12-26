@@ -5,24 +5,21 @@ import { fileURLToPath } from 'node:url';
 import {
   buildBylawsFullHtml,
   buildBylawsGuideHtml,
-  loadBylawsDocument,
 } from '../src/site/bylaws.js';
-import {
-  buildBylawsLawHtml,
-  loadBylawsLawDocument,
-} from '../src/site/bylaws-law.js';
+import { buildBylawsLawHtml } from '../src/site/bylaws-law.js';
 import {
   buildBylawsRevisionDiffHtml,
   buildBylawsRevisionFullHtml,
-  loadBylawsRevisionDocument,
 } from '../src/site/bylaws-revision.js';
 import type { AssetManifest } from '../src/site/shell.js';
+import { FileSystemContentSource } from '../src/storage/content-source.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EMPTY_ASSETS: AssetManifest = { hashes: new Map() };
+const BYLAWS_SUITE = new FileSystemContentSource(REPO_ROOT).loadBylawsSuite();
 
 test('규약 정본(_source/union/bylaws.md)을 정확히 파싱하고 중복 조항·편집 주석·목 구조를 보존한다', () => {
-  const doc = loadBylawsDocument(REPO_ROOT);
+  const doc = BYLAWS_SUITE.bylaws;
   assert.ok(doc, 'bylaws.md가 로드되어야 합니다.');
 
   assert.equal(doc.meta.enactedOn, '2020-02-20');
@@ -73,7 +70,7 @@ test('규약 정본(_source/union/bylaws.md)을 정확히 파싱하고 중복 �
 });
 
 test('규약 개괄 페이지의 모든 조항·장 앵커 링크가 규약 전문 HTML에 실제로 존재한다', () => {
-  const doc = loadBylawsDocument(REPO_ROOT);
+  const doc = BYLAWS_SUITE.bylaws;
   assert.ok(doc);
 
   const guideHtml = buildBylawsGuideHtml(doc, EMPTY_ASSETS, 'https://example.test');
@@ -100,8 +97,8 @@ test('규약 개괄 페이지의 모든 조항·장 앵커 링크가 규약 전�
 });
 
 test('규약·노조법 비교 분석 정본(_source/union/bylaws-law.json)과 미등재 HTML 앵커 무결성을 검증한다', () => {
-  const bylawsDoc = loadBylawsDocument(REPO_ROOT);
-  const lawDoc = loadBylawsLawDocument(REPO_ROOT);
+  const bylawsDoc = BYLAWS_SUITE.bylaws;
+  const lawDoc = BYLAWS_SUITE.bylawsLaw;
   assert.ok(bylawsDoc);
   assert.ok(lawDoc, 'bylaws-law.json 이 로드되어야 합니다.');
 
@@ -133,9 +130,9 @@ test('규약·노조법 비교 분석 정본(_source/union/bylaws-law.json)과 �
 });
 
 test('규약 개정안 정본(_source/union/bylaws-revision.json)·교차검수 4대 보완·3종 미등재 스위트 앵커 무결성을 검증한다', () => {
-  const bylawsDoc = loadBylawsDocument(REPO_ROOT);
-  const lawDoc = loadBylawsLawDocument(REPO_ROOT);
-  const revDoc = loadBylawsRevisionDocument(REPO_ROOT);
+  const bylawsDoc = BYLAWS_SUITE.bylaws;
+  const lawDoc = BYLAWS_SUITE.bylawsLaw;
+  const revDoc = BYLAWS_SUITE.bylawsRevision;
   assert.ok(bylawsDoc);
   assert.ok(lawDoc);
   assert.ok(revDoc, 'bylaws-revision.json 이 로드되어야 합니다.');
@@ -234,7 +231,7 @@ test('규약 개정안 정본(_source/union/bylaws-revision.json)·교차검수 
 });
 
 test('다회차 심의 스키마·우선순위·초기시안 대비 회의수정안·누적 회의록 렌더링과 JSON 내장을 검증한다', () => {
-  const revDoc = loadBylawsRevisionDocument(REPO_ROOT);
+  const revDoc = BYLAWS_SUITE.bylawsRevision;
   assert.ok(revDoc);
 
   assert.ok(revDoc.meta.deliberationStatusLabels);

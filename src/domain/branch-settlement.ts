@@ -1,7 +1,5 @@
-import { createRequire } from 'node:module';
+import { compileJsonSchema } from './schema-validator.js';
 import type { Account, DocVisibility, LedgerEntry, Unit } from './types.js';
-
-const require = createRequire(import.meta.url);
 
 export type BranchSettlementSourceFormat =
   | 'annual_summary_pdf'
@@ -135,26 +133,11 @@ export interface BranchGrantReconciliation {
   notes: BranchReconciliationNote[];
 }
 
-interface AjvValidator<T> {
-  (data: unknown): data is T;
-  errors?: Array<{ instancePath?: string; message?: string }> | null;
-}
-
-interface AjvInstance {
-  compile<T>(schema: object): AjvValidator<T>;
-}
-
 export function validateBranchSettlementSchema(
   raw: unknown,
   schema: Record<string, unknown>,
 ): { valid: boolean; data?: BranchSettlementFile; errors: string[] } {
-  const Ajv2020 = require('ajv/dist/2020') as new (
-    opts: Record<string, unknown>,
-  ) => AjvInstance;
-  const addFormats = require('ajv-formats') as (ajv: AjvInstance) => void;
-  const ajv = new Ajv2020({ allErrors: true, strict: true, allowUnionTypes: true });
-  addFormats(ajv);
-  const validate = ajv.compile<BranchSettlementFile>(schema);
+  const validate = compileJsonSchema<BranchSettlementFile>(schema);
   if (validate(raw)) {
     return { valid: true, data: raw, errors: [] };
   }
@@ -162,6 +145,26 @@ export function validateBranchSettlementSchema(
     (err) => `${err.instancePath || '/'}: ${err.message ?? 'invalid'}`,
   );
   return { valid: false, errors };
+}
+
+/**
+ * Single source of truth for public branch annual settlement report routes
+ * shared between buildSite (pages/branch-settlements.ts) and validateSite.
+ */
+export function listPublicBranchRoutes(
+  settlements: readonly BranchSettlement[],
+  units: readonly Unit[],
+): string[] {
+  const validCodes = new Set(units.map((u) => u.code));
+  const publicCodes = new Set<string>();
+  for (const s of settlements) {
+    if (s.visibility === 'public' && validCodes.has(s.unitCode)) {
+      publicCodes.add(s.unitCode);
+    }
+  }
+  return [...publicCodes]
+    .sort((a, b) => a.localeCompare(b))
+    .map((code) => `accounting/reports/branch/${code}.html`);
 }
 
 export function validateBranchSettlements(

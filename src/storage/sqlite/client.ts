@@ -15,12 +15,19 @@ export interface SqliteConnection {
 }
 
 export async function openSqliteConnection(dbPath: string): Promise<SqliteConnection> {
-  const absPath = path.resolve(dbPath);
-  fs.mkdirSync(path.dirname(absPath), { recursive: true });
-  const client = createClient({ url: pathToFileURL(absPath).href });
+  const isMemory = dbPath === ':memory:';
+  const absPath = isMemory ? ':memory:' : path.resolve(dbPath);
+  if (!isMemory) {
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+  }
+  const client = createClient({
+    url: isMemory ? ':memory:' : pathToFileURL(absPath).href,
+  });
   await client.execute('PRAGMA foreign_keys = ON;');
-  await client.execute('PRAGMA journal_mode = WAL;');
-  await client.execute('PRAGMA busy_timeout = 5000;');
+  if (!isMemory) {
+    await client.execute('PRAGMA journal_mode = WAL;');
+    await client.execute('PRAGMA busy_timeout = 5000;');
+  }
   const db = drizzle(client, { schema });
   return {
     client,

@@ -41,6 +41,10 @@ export interface StandalonePrecedentItem {
 export interface ContentSource {
   validate(): { success: boolean; data?: ContentGraph; errors: string[] };
   load(): ContentGraph;
+  validateBranchSettlements(
+    units: Unit[],
+    accounts: Account[],
+  ): { success: boolean; data: BranchSettlement[]; errors: string[] };
   loadBranchSettlements(units: Unit[], accounts: Account[]): BranchSettlement[];
   validateStudyGuides(graph?: ContentGraph): {
     success: boolean;
@@ -483,6 +487,14 @@ export class InMemoryContentSource implements ContentSource {
 
   load(): ContentGraph {
     return this.graph;
+  }
+
+  validateBranchSettlements(): {
+    success: boolean;
+    data: BranchSettlement[];
+    errors: string[];
+  } {
+    return { success: true, data: this.branchSettlements, errors: [] };
   }
 
   loadBranchSettlements(): BranchSettlement[] {

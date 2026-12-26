@@ -7,7 +7,19 @@
  * Zero node:* imports (ADR-0001 / ADR-0004 / ADR-0008).
  */
 import * as parse5 from 'parse5';
-import type { DefaultTreeAdapterTypes } from 'parse5';
+import {
+  classNames,
+  getAttr,
+  hasClass,
+  isElement,
+  textContent,
+  visitNodes,
+  type AstDocumentFragment,
+  type AstElement,
+  type AstNode,
+} from './html-ast.js';
+
+export { classNames, getAttr, hasClass, isElement, textContent, visitNodes };
 
 export const PRINT_DENSITIES = ['short', 'standard', 'long'] as const;
 export type PrintDensity = (typeof PRINT_DENSITIES)[number];
@@ -110,51 +122,6 @@ const ALLOWED_CLASSES = new Set([
   'closing-text',
 ]);
 
-type AstNode = DefaultTreeAdapterTypes.Node;
-type AstElement = DefaultTreeAdapterTypes.Element;
-
-export function isElement(node: AstNode): node is AstElement {
-  return 'tagName' in node && typeof node.tagName === 'string';
-}
-
-export function getAttr(node: AstElement, name: string): string | undefined {
-  return node.attrs.find((a) => a.name === name)?.value;
-}
-
-export function classNames(node: AstNode): string[] {
-  if (!isElement(node)) return [];
-  const raw = getAttr(node, 'class') ?? '';
-  return raw.split(/\s+/).filter(Boolean);
-}
-
-export function hasClass(node: AstNode, cls: string): boolean {
-  return classNames(node).includes(cls);
-}
-
-export function textContent(node: AstNode): string {
-  if ('value' in node && node.nodeName === '#text') {
-    return node.value;
-  }
-  if ('childNodes' in node && Array.isArray(node.childNodes)) {
-    return node.childNodes.map((child) => textContent(child)).join('');
-  }
-  return '';
-}
-
-export function visitNodes(
-  node: AstNode,
-  callback: (node: AstNode, ancestors: AstElement[]) => void,
-  ancestors: AstElement[] = [],
-): void {
-  callback(node, ancestors);
-  if ('childNodes' in node && Array.isArray(node.childNodes)) {
-    const nextAncestors = isElement(node) ? [...ancestors, node] : ancestors;
-    for (const child of node.childNodes) {
-      visitNodes(child, callback, nextAncestors);
-    }
-  }
-}
-
 export function escapeStatementHtml(value: string): string {
   return String(value ?? '')
     .replaceAll('&', '&amp;')
@@ -189,7 +156,7 @@ function emptyMetrics(): StatementMetrics {
   };
 }
 
-function collectFragmentMetrics(document: DefaultTreeAdapterTypes.DocumentFragment): StatementMetrics {
+function collectFragmentMetrics(document: AstDocumentFragment): StatementMetrics {
   const metrics = emptyMetrics();
   visitNodes(document, (node, ancestors) => {
     if (!isElement(node)) return;

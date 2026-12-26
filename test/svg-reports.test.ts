@@ -56,8 +56,7 @@ test('SVG 차트 생성기는 빈 데이터와 정상 데이터 모두 유효하
 
 test('buildInternalReports는 로컬 SQLite 데이터를 읽어 독립 실행형 월간·연간 SVG HTML 보고서를 생성한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-reports-'));
-  const dbPath = path.join(tmpDir, 'union.db');
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(':memory:');
 
   try {
     await migrateSqlite(conn.client, MIGRATIONS_DIR);

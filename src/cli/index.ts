@@ -1,47 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseOrganSeatType, summarizeOrganQuorum } from '../domain/organ-governance.js';
 import type {
   AliasMatchMode,
   PersonStatus,
   PublicDisclosure,
 } from '../domain/types.js';
-import { type PdfPaperSize, generateDocumentPdf } from '../pdf/generate-pdf.js';
-import { buildInternalReports } from '../reports/build-internal-reports.js';
-import { runPrivacyAudit } from '../services/audit-privacy.js';
-import { exportDirectoryMarkdown } from '../services/export-markdown.js';
-import { exportPublicProjection } from '../services/export-public.js';
-import { importLegacyData } from '../services/import-legacy.js';
-import { MemberService, parseRoleScope } from '../services/member-service.js';
-import {
-  HttpCommitteeRosterTarget,
-  syncOperatingCommitteeRoster,
-  type CommitteeRosterTarget,
-} from '../services/sync-committee.js';
-import {
-  HttpCounterpartOrgSyncTarget,
-  activateOrgRevision,
-  compareOrgRevisions,
-  createDraftOrgRevisionFromActive,
-  ensureDefaultPolsOrgRevision,
-  syncCounterpartOrgCatalog,
-  type CounterpartOrgSyncTarget,
-} from '../services/sync-org-catalog.js';
-import { syncMasterConfig } from '../services/sync-config.js';
-import { syncLedgerFromFile } from '../services/sync-ledger.js';
-import { buildSite } from '../site/build-site.js';
-import { generateRedirects } from '../site/generate-redirects.js';
-import { validateSite } from '../site/validate-site.js';
-import { LocalFileStorage } from '../storage/blob-storage.js';
-import { FileSystemContentSource } from '../storage/content-source.js';
-import { openSqliteConnection } from '../storage/sqlite/client.js';
-import {
-  LocalSqliteCommitteeRosterTarget,
-  LocalSqliteCounterpartOrgTarget,
-} from '../storage/sqlite/committee-local-target.js';
-import { migrateSqlite } from '../storage/sqlite/migrate.js';
-import { SqliteUnionRepositories } from '../storage/sqlite/repositories.js';
+import type { PdfPaperSize } from '../pdf/generate-pdf.js';
+import type { CommitteeRosterTarget } from '../services/sync-committee.js';
+import type { CounterpartOrgSyncTarget } from '../services/sync-org-catalog.js';
 import { flagAll, flagOne, parseArgs, requireFlag } from './args.js';
 
 const ROOT = path.resolve(
@@ -104,8 +71,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  // DB-free site, PDF, CI validation, and redirect commands
+  // DB-free site, PDF, CI validation, and redirect commands (lazy-loaded per command)
   if (cmd === 'build-site') {
+    const { buildSite } = await import('../site/build-site.js');
     const res = await buildSite({
       projectRoot: ROOT,
       outDir: flagOne(parsed, 'out'),
@@ -131,6 +99,7 @@ async function main(): Promise<void> {
     if (sizeRaw && !['A2', 'A3', 'A4'].includes(sizeRaw)) {
       throw new Error('--size 옵션은 A2, A3, A4 중 하나여야 합니다.');
     }
+    const { generateDocumentPdf } = await import('../pdf/generate-pdf.js');
     const res = await generateDocumentPdf({
       projectRoot: ROOT,
       docId,
@@ -145,6 +114,7 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'generate-redirects') {
+    const { generateRedirects } = await import('../site/generate-redirects.js');
     const res = await generateRedirects({
       projectRoot: ROOT,
       outDir: flagOne(parsed, 'out'),
@@ -161,6 +131,7 @@ async function main(): Promise<void> {
   if (cmd === 'validate-site') {
     const ci = parsed.flags.has('ci');
     const siteDir = flagOne(parsed, 'site');
+    const { validateSite } = await import('../site/validate-site.js');
     if (ci) {
       const res = await validateSite({ projectRoot: ROOT, siteDir, ci: true });
       console.log(
@@ -178,6 +149,12 @@ async function main(): Promise<void> {
         `로컬 DB(${dbPath})가 없습니다. CI 환경에서는 --ci 플래그를 사용하세요.`,
       );
     }
+    const [{ openSqliteConnection }, { migrateSqlite }, { SqliteUnionRepositories }] =
+      await Promise.all([
+        import('../storage/sqlite/client.js'),
+        import('../storage/sqlite/migrate.js'),
+        import('../storage/sqlite/repositories.js'),
+      ]);
     const connLocal = await openSqliteConnection(dbPath);
     try {
       await migrateSqlite(connLocal.client, DEFAULT_MIGRATIONS_DIR);
@@ -201,6 +178,19 @@ async function main(): Promise<void> {
     return;
   }
 
+  // DB-backed local management commands
+  const [
+    { openSqliteConnection },
+    { migrateSqlite },
+    { SqliteUnionRepositories },
+    { LocalFileStorage },
+  ] = await Promise.all([
+    import('../storage/sqlite/client.js'),
+    import('../storage/sqlite/migrate.js'),
+    import('../storage/sqlite/repositories.js'),
+    import('../storage/blob-storage.js'),
+  ]);
+
   const conn = await openSqliteConnection(dbPath);
   try {
     if (cmd === 'migrate') {
@@ -215,9 +205,9 @@ async function main(): Promise<void> {
     await migrateSqlite(conn.client, DEFAULT_MIGRATIONS_DIR);
     const repos = new SqliteUnionRepositories(conn.db);
     const blobs = new LocalFileStorage(DEFAULT_RAW_DIR);
-    const service = new MemberService(repos, blobs);
 
     if (cmd === 'sync-config') {
+      const { syncMasterConfig } = await import('../services/sync-config.js');
       const res = await syncMasterConfig({ projectRoot: ROOT, repos });
       console.log('마스터 설정 동기화 완료:', JSON.stringify(res));
       return;
@@ -226,6 +216,7 @@ async function main(): Promise<void> {
     if (cmd === 'import-legacy') {
       const acc = requireFlag(parsed, 'accounting');
       const wp = requireFlag(parsed, 'workplace');
+      const { importLegacyData } = await import('../services/import-legacy.js');
       const summary = await importLegacyData({
         projectRoot: ROOT,
         accountingRoot: path.resolve(acc),
@@ -243,8 +234,10 @@ async function main(): Promise<void> {
         fs.existsSync(path.join(ROOT, 'config', 'units.json')) &&
         fs.existsSync(path.join(ROOT, 'config', 'coa.json'));
       if (hasConfig) {
+        const { syncMasterConfig } = await import('../services/sync-config.js');
         await syncMasterConfig({ projectRoot: ROOT, repos });
       }
+      const { syncLedgerFromFile } = await import('../services/sync-ledger.js');
       const res = await syncLedgerFromFile(repos, file);
       console.log('원장 단방향 동기화 완료:', JSON.stringify(res));
       return;
@@ -275,6 +268,8 @@ async function main(): Promise<void> {
         }
         return;
       }
+      const { MemberService } = await import('../services/member-service.js');
+      const service = new MemberService(repos, blobs);
       if (sub === 'join') {
         const res = await service.joinMember({
           name: requireFlag(parsed, 'name'),
@@ -360,6 +355,8 @@ async function main(): Promise<void> {
         return;
       }
       if (sub === 'add') {
+        const { MemberService } = await import('../services/member-service.js');
+        const service = new MemberService(repos, blobs);
         const rec = await service.addExternal({
           name: requireFlag(parsed, 'name'),
           org: flagOne(parsed, 'org'),
@@ -394,6 +391,10 @@ async function main(): Promise<void> {
         }
         return;
       }
+      const { MemberService, parseRoleScope } = await import(
+        '../services/member-service.js'
+      );
+      const service = new MemberService(repos, blobs);
       if (sub === 'appoint') {
         const discRaw = flagOne(parsed, 'disclosure');
         if (discRaw && discRaw !== 'public_official' && discRaw !== 'masked') {
@@ -526,6 +527,11 @@ async function main(): Promise<void> {
         }
         return;
       }
+      const [{ MemberService }, { parseOrganSeatType }] = await Promise.all([
+        import('../services/member-service.js'),
+        import('../domain/organ-governance.js'),
+      ]);
+      const service = new MemberService(repos, blobs);
       if (sub === 'assign') {
         const orderStr = flagOne(parsed, 'order');
         const sortOrder = orderStr ? Number(orderStr) : undefined;
@@ -576,8 +582,18 @@ async function main(): Promise<void> {
         flagOne(parsed, 'committee-db') ??
         path.join(ROOT, 'apps', 'committee', '.local', 'committee.db');
       const committeeMigrationsDir = path.join(ROOT, 'apps', 'committee', 'drizzle');
-      const targets: CommitteeRosterTarget[] = [];
 
+      const [
+        { summarizeOrganQuorum },
+        { HttpCommitteeRosterTarget, syncOperatingCommitteeRoster },
+        { LocalSqliteCommitteeRosterTarget },
+      ] = await Promise.all([
+        import('../domain/organ-governance.js'),
+        import('../services/sync-committee.js'),
+        import('../storage/sqlite/committee-local-target.js'),
+      ]);
+
+      const targets: CommitteeRosterTarget[] = [];
       if (!dryRun) {
         if (targetRaw === 'local' || targetRaw === 'both') {
           targets.push(
@@ -622,6 +638,12 @@ async function main(): Promise<void> {
 
     if (cmd === 'org-catalog') {
       const orgCode = (flagOne(parsed, 'org') ?? 'POLS').toUpperCase();
+      const {
+        activateOrgRevision,
+        compareOrgRevisions,
+        createDraftOrgRevisionFromActive,
+        ensureDefaultPolsOrgRevision,
+      } = await import('../services/sync-org-catalog.js');
       if (sub === 'seed') {
         const res = await ensureDefaultPolsOrgRevision(repos);
         console.log(
@@ -710,8 +732,16 @@ async function main(): Promise<void> {
         flagOne(parsed, 'committee-db') ??
         path.join(ROOT, 'apps', 'committee', '.local', 'committee.db');
       const committeeMigrationsDir = path.join(ROOT, 'apps', 'committee', 'drizzle');
-      const targets: CounterpartOrgSyncTarget[] = [];
 
+      const [
+        { HttpCounterpartOrgSyncTarget, syncCounterpartOrgCatalog },
+        { LocalSqliteCounterpartOrgTarget },
+      ] = await Promise.all([
+        import('../services/sync-org-catalog.js'),
+        import('../storage/sqlite/committee-local-target.js'),
+      ]);
+
+      const targets: CounterpartOrgSyncTarget[] = [];
       if (!dryRun) {
         if (targetRaw === 'local' || targetRaw === 'both') {
           targets.push(
@@ -754,6 +784,8 @@ async function main(): Promise<void> {
         return;
       }
       if (sub === 'add') {
+        const { MemberService } = await import('../services/member-service.js');
+        const service = new MemberService(repos, blobs);
         const row = await service.addAlias({
           alias: requireFlag(parsed, 'alias'),
           personId: requireFlag(parsed, 'person'),
@@ -780,6 +812,8 @@ async function main(): Promise<void> {
         }
         return;
       }
+      const { MemberService } = await import('../services/member-service.js');
+      const service = new MemberService(repos, blobs);
       if (sub === 'add') {
         const row = await service.linkDocumentLedger({
           docId: requireFlag(parsed, 'doc'),
@@ -804,6 +838,9 @@ async function main(): Promise<void> {
     }
 
     if (cmd === 'export-md') {
+      const { exportDirectoryMarkdown } = await import(
+        '../services/export-markdown.js'
+      );
       const res = await exportDirectoryMarkdown({ projectRoot: ROOT, repos });
       console.log(
         `마크다운 생성 완료: directory/ ${res.directoryFiles.length}개 + 서류 카드 ${res.applicationCards.length}개`,
@@ -812,6 +849,9 @@ async function main(): Promise<void> {
     }
 
     if (cmd === 'export-public') {
+      const { exportPublicProjection } = await import(
+        '../services/export-public.js'
+      );
       const res = await exportPublicProjection({ projectRoot: ROOT, repos });
       console.log('공개 투영 내보내기 완료:', JSON.stringify(res));
       return;
@@ -824,6 +864,9 @@ async function main(): Promise<void> {
       if (yearStr && !Number.isInteger(year)) {
         throw new Error('--year 옵션은 4자리 정수여야 합니다.');
       }
+      const { buildInternalReports } = await import(
+        '../reports/build-internal-reports.js'
+      );
       const res = await buildInternalReports({
         projectRoot: ROOT,
         repos,
@@ -838,6 +881,7 @@ async function main(): Promise<void> {
     }
 
     if (cmd === 'audit-privacy') {
+      const { runPrivacyAudit } = await import('../services/audit-privacy.js');
       const report = await runPrivacyAudit({ projectRoot: ROOT, repos });
       console.log(
         `공개 투영 검사: files=${report.publicFilesScanned}, ledgerErrors=${report.publicLedgerErrors.length}, privacyErrors=${report.publicPrivacyErrors.length}`,

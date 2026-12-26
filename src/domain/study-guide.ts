@@ -1,9 +1,17 @@
-import { createRequire } from 'node:module';
 import * as parse5 from 'parse5';
-import type { DefaultTreeAdapterTypes } from 'parse5';
 import type { ContentGraph } from './content-graph.js';
-
-const require = createRequire(import.meta.url);
+import {
+  getAttr,
+  hasClass,
+  isElement,
+  textContent,
+  visitNodes,
+  type AstElement,
+} from './html-ast.js';
+import {
+  compileJsonSchema,
+  type JsonSchemaValidator,
+} from './schema-validator.js';
 
 export type StudyGuidePreset = 'commentary' | 'guide';
 
@@ -178,66 +186,17 @@ export interface StudyGuideValidationResult {
   warnings: string[];
 }
 
-interface AjvValidator<T> {
-  (data: unknown): data is T;
-  errors?: Array<{ instancePath?: string; message?: string }> | null;
-}
-
-interface AjvInstance {
-  compile<T>(schema: object): AjvValidator<T>;
-}
-
-function isElement(node: DefaultTreeAdapterTypes.Node): node is DefaultTreeAdapterTypes.Element {
-  return 'tagName' in node && typeof node.tagName === 'string';
-}
-
-function getAttr(el: DefaultTreeAdapterTypes.Element, name: string): string | undefined {
-  return el.attrs.find((a) => a.name.toLowerCase() === name.toLowerCase())?.value;
-}
-
-function hasClass(el: DefaultTreeAdapterTypes.Element, className: string): boolean {
-  const raw = getAttr(el, 'class') ?? '';
-  return raw.split(/\s+/).includes(className);
-}
-
-function extractTextContent(node: DefaultTreeAdapterTypes.Node): string {
-  if ('value' in node && node.nodeName === '#text') {
-    return String(node.value ?? '');
-  }
-  if ('childNodes' in node && Array.isArray(node.childNodes)) {
-    return node.childNodes.map((c) => extractTextContent(c)).join('');
-  }
-  return '';
-}
-
-function visitAll(
-  node: DefaultTreeAdapterTypes.Node,
-  visitor: (
-    node: DefaultTreeAdapterTypes.Node,
-    ancestors: DefaultTreeAdapterTypes.Element[],
-  ) => void,
-  ancestors: DefaultTreeAdapterTypes.Element[] = [],
-): void {
-  visitor(node, ancestors);
-  const nextAncestors = isElement(node) ? [...ancestors, node] : ancestors;
-  if ('childNodes' in node && Array.isArray(node.childNodes)) {
-    for (const child of node.childNodes) {
-      visitAll(child, visitor, nextAncestors);
-    }
-  }
-}
-
-function countTableColumns(tableEl: DefaultTreeAdapterTypes.Element): number {
-  let thead: DefaultTreeAdapterTypes.Element | undefined;
-  visitAll(tableEl, (n) => {
+function countTableColumns(tableEl: AstElement): number {
+  let thead: AstElement | undefined;
+  visitNodes(tableEl, (n) => {
     if (!thead && isElement(n) && n.tagName.toLowerCase() === 'thead') {
       thead = n;
     }
   });
   if (!thead) return 0;
 
-  let firstTr: DefaultTreeAdapterTypes.Element | undefined;
-  visitAll(thead, (n) => {
+  let firstTr: AstElement | undefined;
+  visitNodes(thead, (n) => {
     if (!firstTr && isElement(n) && n.tagName.toLowerCase() === 'tr') {
       firstTr = n;
     }
@@ -260,7 +219,7 @@ function countTableColumns(tableEl: DefaultTreeAdapterTypes.Element): number {
 function extractParentHrefs(parentHtml: string): Set<string> {
   const hrefs = new Set<string>();
   const ast = parse5.parse(parentHtml);
-  visitAll(ast, (node) => {
+  visitNodes(ast, (node) => {
     if (isElement(node) && node.tagName.toLowerCase() === 'a') {
       const href = getAttr(node, 'href');
       if (href) hrefs.add(href.trim());
@@ -271,14 +230,8 @@ function extractParentHrefs(parentHtml: string): Set<string> {
 
 export function compileStudyGuideSchemaValidator(
   schema: Record<string, unknown>,
-): AjvValidator<StudyGuideManifest> {
-  const Ajv2020 = require('ajv/dist/2020') as new (
-    opts: Record<string, unknown>,
-  ) => AjvInstance;
-  const addFormats = require('ajv-formats') as (ajv: AjvInstance) => void;
-  const ajv = new Ajv2020({ allErrors: true, strict: true, allowUnionTypes: true });
-  addFormats(ajv);
-  return ajv.compile<StudyGuideManifest>(schema);
+): JsonSchemaValidator<StudyGuideManifest> {
+  return compileJsonSchema<StudyGuideManifest>(schema);
 }
 
 export function validateStudyGuideEntry(params: {
@@ -305,7 +258,7 @@ export function validateStudyGuideEntry(params: {
   const warnings: string[] = [];
   const label = `_source/study/${slugDirName}`;
 
-  let validateSchema: AjvValidator<StudyGuideManifest>;
+  let validateSchema: JsonSchemaValidator<StudyGuideManifest>;
   try {
     validateSchema = compileStudyGuideSchemaValidator(schema);
   } catch (err) {
@@ -409,22 +362,22 @@ export function validateStudyGuideEntry(params: {
     }
 
     let headingText = '';
-    visitAll(el, (n) => {
+    visitNodes(el, (n) => {
       if (!headingText && isElement(n) && n.tagName.toLowerCase() === 'h2') {
-        headingText = extractTextContent(n).replace(/\s+/g, ' ').trim();
+        headingText = textContent(n).replace(/\s+/g, ' ').trim();
       }
     });
     const tocLabel = (getAttr(el, 'data-toc') ?? headingText).trim() || id;
 
     const children: StudyGuideTocChild[] = [];
-    visitAll(el, (n) => {
+    visitNodes(el, (n) => {
       if (!isElement(n) || n.tagName.toLowerCase() !== 'h3') return;
       const subId = getAttr(n, 'id');
       if (!subId) return;
       if (getAttr(n, 'data-toc-skip') === 'true') return;
       const explicitToc = getAttr(n, 'data-toc');
       if (!explicitToc && !hasClass(n, 'sub-title')) return;
-      const subText = extractTextContent(n).replace(/\s+/g, ' ').trim();
+      const subText = textContent(n).replace(/\s+/g, ' ').trim();
       children.push({
         id: subId,
         label: (explicitToc ?? subText).trim() || subId,
@@ -450,7 +403,7 @@ export function validateStudyGuideEntry(params: {
   const usedTerms = new Set<string>();
   const glossaryKeys = new Set(Object.keys(manifest.glossary));
 
-  visitAll(fragment, (node, ancestors) => {
+  visitNodes(fragment, (node, ancestors) => {
     if (!isElement(node)) return;
     const tag = node.tagName.toLowerCase();
 

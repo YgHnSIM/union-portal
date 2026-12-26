@@ -12,7 +12,6 @@ import type {
   MandatoryArt11Item,
   TftChecklistItem,
 } from '../domain/bylaws.js';
-import { FileSystemContentSource } from '../storage/content-source.js';
 import {
   type AssetManifest,
   assetHref,
@@ -86,10 +85,6 @@ const REF_KIND_LABEL: Record<LawReferenceKind, string> = {
   precedent: '대법원 판례',
   interpretation: '행정해석',
 };
-
-export function loadBylawsLawDocument(projectRoot: string): BylawsLawDocument | null {
-  return new FileSystemContentSource(projectRoot).loadBylawsSuite().bylawsLaw;
-}
 
 function fmtDotDate(iso: string): string {
   return iso.replace(/-/g, '.');

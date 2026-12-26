@@ -219,10 +219,9 @@ test('SQLite 마이그레이션, 물리 FK 강제, 조합원 생애주기, BlobS
 
 test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 비정족수 및 로컬 동기화 Upsert를 검증한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-organ-sync-'));
-  const dbPath = path.join(tmpDir, 'union.db');
   const committeeDbPath = path.join(tmpDir, 'committee.db');
   const rawDir = path.join(tmpDir, '_raw');
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(':memory:');
 
   try {
     // 1. Simulate legacy DB migrated only through 0001 with legacy 'committee' role_scope

@@ -14,7 +14,6 @@ import type {
   BylawsTargetWave,
   BylawsTftPriority,
 } from '../domain/bylaws.js';
-import { FileSystemContentSource } from '../storage/content-source.js';
 import {
   type AssetManifest,
   assetHref,
@@ -78,12 +77,6 @@ const DEFAULT_WAVE_LABELS: Record<BylawsTargetWave, string> = {
   'wave-1': '1차 상정(차기 대의원대회)',
   'wave-2': '2차 상정(차차기 대의원대회)',
 };
-
-export function loadBylawsRevisionDocument(
-  projectRoot: string,
-): BylawsRevisionDocument | null {
-  return new FileSystemContentSource(projectRoot).loadBylawsSuite().bylawsRevision;
-}
 
 export function renderUnlistedBylawsSuiteNav(
   active: 'law' | 'diff' | 'full',

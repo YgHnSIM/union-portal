@@ -1,9 +1,10 @@
-import { createRequire } from 'node:module';
 import { posix as pathPosix } from 'node:path';
 import { parseYamlFrontmatter } from './frontmatter.js';
+import {
+  compileJsonSchemaBundle,
+  type JsonSchemaValidator,
+} from './schema-validator.js';
 import type { DocCategory, DocumentRecordV3 } from './types.js';
-
-const require = createRequire(import.meta.url);
 
 export const SCHEMA_VERSION = 3;
 
@@ -232,34 +233,30 @@ export function validateRoute(
   return value;
 }
 
-interface AjvValidator<T> {
-  (data: unknown): data is T;
-  errors?: Array<{ instancePath?: string; message?: string }> | null;
-}
-
-interface AjvInstance {
-  addSchema(schema: object, key?: string): void;
-  compile<T>(schema: object): AjvValidator<T>;
-}
-
 function compileSchemaValidators(schemas: ContentSchemaBundle) {
-  const Ajv2020 = require('ajv/dist/2020') as new (
-    opts: Record<string, unknown>,
-  ) => AjvInstance;
-  const addFormats = require('ajv-formats') as (ajv: AjvInstance) => void;
-  const ajv = new Ajv2020({ allErrors: true, strict: true, allowUnionTypes: true });
-  addFormats(ajv);
-  ajv.addSchema(schemas.documentSchema, String(schemas.documentSchema.$id));
+  const compiled = compileJsonSchemaBundle(
+    {
+      validateDocument: schemas.documentSchema,
+      validateCatalog: schemas.catalogSchema,
+      validateTopics: schemas.topicsSchema,
+      validateSources: schemas.sourcesSchema,
+    },
+    [schemas.documentSchema],
+  );
 
   return {
-    validateDocument: ajv.compile<DocumentRecordV3>(schemas.documentSchema),
-    validateCatalog: ajv.compile<{
+    validateDocument: compiled.validateDocument as JsonSchemaValidator<DocumentRecordV3>,
+    validateCatalog: compiled.validateCatalog as JsonSchemaValidator<{
       $schema: string;
       schemaVersion: number;
       documents: DocumentRecordV3[];
-    }>(schemas.catalogSchema),
-    validateTopics: ajv.compile<{ topics: TopicEntry[] }>(schemas.topicsSchema),
-    validateSources: ajv.compile<{ sources: SourceEntry[] }>(schemas.sourcesSchema),
+    }>,
+    validateTopics: compiled.validateTopics as JsonSchemaValidator<{
+      topics: TopicEntry[];
+    }>,
+    validateSources: compiled.validateSources as JsonSchemaValidator<{
+      sources: SourceEntry[];
+    }>,
   };
 }
 

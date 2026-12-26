@@ -11,7 +11,6 @@ import {
   type BylawSubItem,
   parseBylawsMarkdown,
 } from '../domain/bylaws.js';
-import { FileSystemContentSource } from '../storage/content-source.js';
 import {
   type AssetManifest,
   assetHref,
@@ -36,10 +35,6 @@ export {
   type BylawSubItem,
   parseBylawsMarkdown,
 };
-
-export function loadBylawsDocument(projectRoot: string): BylawsDocument | null {
-  return new FileSystemContentSource(projectRoot).loadBylawsSuite().bylaws;
-}
 
 function fmtDateKorean(iso: string): string {
   const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);

@@ -84,9 +84,8 @@ test('사측 조직도 도메인: 기본 시드 27노드(수신처 8·부서 18�
 
 test('사측 조직도 DB 버전관리: 활성 유일성·초안 복제·Diff·승격·로컬 SQLite/원격 서명 동기화를 검증한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-org-catalog-'));
-  const dbPath = path.join(tmpDir, 'union.db');
   const committeeDbPath = path.join(tmpDir, 'committee.db');
-  const conn = await openSqliteConnection(dbPath);
+  const conn = await openSqliteConnection(':memory:');
 
   try {
     await migrateSqlite(conn.client, MIGRATIONS_DIR);

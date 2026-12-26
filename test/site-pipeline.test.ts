@@ -23,10 +23,23 @@ async function copyDir(src: string, dest: string): Promise<void> {
   }
 }
 
-async function createSiteFixture(tmpDir: string): Promise<void> {
+async function createSiteFixture(
+  tmpDir: string,
+  options?: { includeBylaws?: boolean | 'core_only' },
+): Promise<void> {
+  const includeBylaws = options?.includeBylaws ?? true;
   // Config & Schemas & Minimal Assets & Bylaws
   await copyDir(path.join(REPO_ROOT, '_source', 'schemas'), path.join(tmpDir, '_source', 'schemas'));
-  await copyDir(path.join(REPO_ROOT, '_source', 'union'), path.join(tmpDir, '_source', 'union'));
+  if (includeBylaws === true) {
+    await copyDir(path.join(REPO_ROOT, '_source', 'union'), path.join(tmpDir, '_source', 'union'));
+  } else if (includeBylaws === 'core_only') {
+    const unionDest = path.join(tmpDir, '_source', 'union');
+    await fs.mkdir(unionDest, { recursive: true });
+    await fs.copyFile(
+      path.join(REPO_ROOT, '_source', 'union', 'bylaws.md'),
+      path.join(unionDest, 'bylaws.md'),
+    );
+  }
   await copyDir(path.join(REPO_ROOT, 'config'), path.join(tmpDir, 'config'));
   await copyDir(path.join(REPO_ROOT, 'web', 'assets'), path.join(tmpDir, 'web', 'assets'));
 
@@ -553,6 +566,42 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
     });
     assert.equal(ciPass.ok, true, ciPass.errors.join('\n'));
 
+    // Removing a built monthly accounting report -> MUST fail route manifest enforcement
+    const monthlyPath = path.join(siteDir, 'accounting', 'reports', 'monthly', '2026-05.html');
+    const origMonthlyHtml = await fs.readFile(monthlyPath, 'utf8');
+    await fs.unlink(monthlyPath);
+    const ciFailMissingMonthly = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(ciFailMissingMonthly.ok, false);
+    assert.ok(
+      ciFailMissingMonthly.errors.some((e) =>
+        e.includes('accounting/reports/monthly/2026-05.html'),
+      ),
+    );
+    await fs.writeFile(monthlyPath, origMonthlyHtml, 'utf8');
+
+    // Stale/mismatched built public_ledger.json -> MUST fail source-to-site parity check
+    const builtLedgerPath = path.join(siteDir, 'accounting', 'data', 'public_ledger.json');
+    const origBuiltLedger = await fs.readFile(builtLedgerPath, 'utf8');
+    const tamperedLedger = JSON.parse(origBuiltLedger);
+    tamperedLedger.records = tamperedLedger.records.slice(0, 1);
+    await fs.writeFile(builtLedgerPath, JSON.stringify(tamperedLedger, null, 2), 'utf8');
+    const ciFailStaleLedger = await validateSite({
+      projectRoot: tmpDir,
+      ci: true,
+      salt: TEST_SALT,
+      currentYm: '2026-05',
+    });
+    assert.equal(ciFailStaleLedger.ok, false);
+    assert.ok(
+      ciFailStaleLedger.errors.some((e) => e.includes('일치하지 않습니다')),
+    );
+    await fs.writeFile(builtLedgerPath, origBuiltLedger, 'utf8');
+
     // Inject link to unlisted bylaws-law.html into public /union/index.html -> MUST fail CI check
     await fs.writeFile(
       unionPath,
@@ -709,7 +758,7 @@ test('buildSite, validateSite(--ci), 프라이버시 누출 차단 및 generateR
 test('학습자료 빌드·sitemap/noindex 계약 및 4종 구조 검증 게이트를 검증한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-study-'));
   try {
-    await createSiteFixture(tmpDir);
+    await createSiteFixture(tmpDir, { includeBylaws: false });
 
     // Add two parent knowledge documents to catalog.json
     const catalogPath = path.join(tmpDir, '_source', 'catalog.json');
@@ -918,7 +967,7 @@ test('학습자료 빌드·sitemap/noindex 계약 및 4종 구조 검증 게이�
 test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sitemap 제외 및 validateSite 검증을 확인한다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-precedents-'));
   try {
-    await createSiteFixture(tmpDir);
+    await createSiteFixture(tmpDir, { includeBylaws: false });
 
     const precedentsDir = path.join(tmpDir, '_source', 'precedents');
     await fs.mkdir(precedentsDir, { recursive: true });
@@ -1030,7 +1079,7 @@ test('독립 판례 발췌 HTML(_source/precedents/*.html)의 원형 복사, sit
 test('외부감사(kind=external, roleScope=auditor)는 /union/index.html에 소속 기관과 함께 표시되고 타노조 대표(external_rep)는 계속 제외된다', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'union-ext-auditor-'));
   try {
-    await createSiteFixture(tmpDir);
+    await createSiteFixture(tmpDir, { includeBylaws: 'core_only' });
 
     const officialsPath = path.join(tmpDir, 'data', 'public', 'public_officials.json');
     const officialsData = JSON.parse(await fs.readFile(officialsPath, 'utf8'));

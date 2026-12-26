@@ -13,7 +13,10 @@ import {
   getSitemapRoutes,
 } from '../domain/site-routes.js';
 import type { Unit } from '../domain/types.js';
-import { FileSystemContentSource } from '../storage/content-source.js';
+import {
+  FileSystemContentSource,
+  type ContentSource,
+} from '../storage/content-source.js';
 import { buildAccountingPages } from './pages/accounting.js';
 import { buildArchiveDetailPages, buildArchiveIndexPages } from './pages/archive.js';
 import { buildPortalHomeHtml } from './pages/home.js';
@@ -36,6 +39,7 @@ export interface BuildSiteOptions {
   outDir?: string;
   baseUrl?: string;
   currentYm?: string;
+  contentSource?: ContentSource;
 }
 
 export interface BuildSiteResult {
@@ -74,7 +78,8 @@ export async function buildSite(options: BuildSiteOptions): Promise<BuildSiteRes
   const warnings: string[] = [];
 
   // Load ONLY Git-tracked sources & sanitized public projections (never SQLite or _raw)
-  const contentSource = new FileSystemContentSource(projectRoot);
+  const contentSource =
+    options.contentSource ?? new FileSystemContentSource(projectRoot);
   const graph = contentSource.load();
   const coaCfg = readJsonFile<CoaConfigJson>(path.join(projectRoot, 'config', 'coa.json'));
   const unitsCfg = readJsonFile<{ units: Unit[] }>(path.join(projectRoot, 'config', 'units.json'));

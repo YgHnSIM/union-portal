@@ -1,6 +1,12 @@
 import { createHmac } from 'node:crypto';
 import * as parse5 from 'parse5';
-import type { DefaultTreeAdapterTypes } from 'parse5';
+import {
+  getAttr,
+  isElement,
+  textContent,
+  type AstDocument,
+  type AstNode,
+} from './html-ast.js';
 import {
   collectPersonEmails,
   collectPersonNames,
@@ -12,7 +18,6 @@ import {
   isActiveUnionOfficialForPortal,
   type PublicOfficialsJson,
 } from './public-projection.js';
-import { getAttr, isElement } from './statement-document.js';
 import type {
   DirectoryBundle,
   LedgerEntry,
@@ -223,6 +228,7 @@ function scanTextWithHashSet(
   hashSet: ReadonlySet<string>,
   salt: string,
   allowedNormalized: ReadonlySet<string>,
+  hmacMatchCache?: Map<string, string | null>,
 ): Array<{ hash: string; maskedToken: string }> {
   const hits: Array<{ hash: string; maskedToken: string }> = [];
   const seen = new Set<string>();
@@ -230,10 +236,23 @@ function scanTextWithHashSet(
   const checkCandidate = (cand: string): void => {
     const norm = cand.normalize('NFC').trim();
     if (!norm || allowedNormalized.has(norm)) return;
-    const digest = hmacToken(norm, salt);
-    if (hashSet.has(digest) && !seen.has(digest)) {
-      seen.add(digest);
-      hits.push({ hash: digest, maskedToken: maskToken(norm) });
+    let matchedDigest: string | null;
+    if (hmacMatchCache) {
+      const cached = hmacMatchCache.get(norm);
+      if (cached !== undefined) {
+        matchedDigest = cached;
+      } else {
+        const digest = hmacToken(norm, salt);
+        matchedDigest = hashSet.has(digest) ? digest : null;
+        hmacMatchCache.set(norm, matchedDigest);
+      }
+    } else {
+      const digest = hmacToken(norm, salt);
+      matchedDigest = hashSet.has(digest) ? digest : null;
+    }
+    if (matchedDigest !== null && !seen.has(matchedDigest)) {
+      seen.add(matchedDigest);
+      hits.push({ hash: matchedDigest, maskedToken: maskToken(norm) });
     }
   };
 
@@ -309,10 +328,22 @@ export interface PrivacyVerifierMaterial {
   salt?: string;
 }
 
-export interface VerifyContentPrivacyInput {
-  format: 'html' | 'markdown' | 'text';
-  content: string;
-  policy: PrivacyZonePolicy;
+export type VerifyContentPrivacyInput =
+  | {
+      format: 'html';
+      content: string;
+      parsedAst?: AstDocument;
+      policy: PrivacyZonePolicy;
+    }
+  | {
+      format: 'markdown' | 'text';
+      content: string;
+      policy: PrivacyZonePolicy;
+    };
+
+export interface CompiledPrivacyVerifier {
+  verify(input: VerifyContentPrivacyInput): PrivacyFinding[];
+  resolveAllowedNames(policy: PrivacyZonePolicy): Set<string>;
 }
 
 interface PrivacyTextSegment {
@@ -401,26 +432,16 @@ export function resolveAllowedOfficialNames(
   return allowed;
 }
 
-function extractNodeText(node: DefaultTreeAdapterTypes.Node): string {
-  if ('value' in node && node.nodeName === '#text') {
-    return String(node.value ?? '');
-  }
-  if ('childNodes' in node && Array.isArray(node.childNodes)) {
-    return node.childNodes.map((child) => extractNodeText(child)).join('');
-  }
-  return '';
-}
-
 function extractPrivacySegments(
-  format: VerifyContentPrivacyInput['format'],
-  content: string,
+  input: VerifyContentPrivacyInput,
 ): PrivacyTextSegment[] {
   const segments: PrivacyTextSegment[] = [];
 
-  if (format === 'html') {
-    const ast = parse5.parse(content, { sourceCodeLocationInfo: true });
+  if (input.format === 'html') {
+    const ast =
+      input.parsedAst ?? parse5.parse(input.content, { sourceCodeLocationInfo: true });
     const walk = (
-      node: DefaultTreeAdapterTypes.Node,
+      node: AstNode,
       inHead: boolean,
       inFinanceZone: boolean,
       skipText: boolean,
@@ -472,7 +493,7 @@ function extractPrivacySegments(
           (child) => isElement(child) && /^h[2-6]$/.test(child.tagName.toLowerCase()),
         );
         if (firstHeading && isElement(firstHeading)) {
-          if (isFinanceHeading(extractNodeText(firstHeading))) {
+          if (isFinanceHeading(textContent(firstHeading))) {
             nextFinance = true;
           }
         }
@@ -487,8 +508,8 @@ function extractPrivacySegments(
     return segments;
   }
 
-  const lines = content.split(/\r?\n/);
-  if (format === 'text') {
+  const lines = input.content.split(/\r?\n/);
+  if (input.format === 'text') {
     for (let idx = 0; idx < lines.length; idx += 1) {
       const text = lines[idx] ?? '';
       if (text.trim()) {
@@ -558,20 +579,14 @@ export function formatPrivacyFinding(label: string, finding: PrivacyFinding): st
   }
 }
 
-export function verifyContentPrivacy(
-  input: VerifyContentPrivacyInput,
+/**
+ * Creates a session-scoped privacy verifier that pre-indexes verifier material
+ * and memoizes policy-independent HMAC token lookups across a single verification run.
+ */
+export function createPrivacyVerifier(
   verifier: PrivacyVerifierMaterial,
-): PrivacyFinding[] {
-  const findings: PrivacyFinding[] = [];
-  const segments = extractPrivacySegments(input.format, input.content);
-  if (segments.length === 0) return findings;
-
-  const nonFinanceAllowed = resolveAllowedOfficialNames(input.policy, verifier);
-  const nonFinanceAllowedNorm = new Set(
-    [...nonFinanceAllowed].map((t) => t.normalize('NFC').trim()),
-  );
+): CompiledPrivacyVerifier {
   const emptySet = new Set<string>();
-
   const bundle = verifier.bundle;
   const bundleExactAliases = bundle
     ? bundle.aliases
@@ -585,119 +600,152 @@ export function verifyContentPrivacy(
       )
     : [];
   const bundlePhones = bundle ? collectPersonPhones(bundle) : [];
-  const bundleEmails = bundle ? collectPersonEmails(bundle) : [];
+  const bundleEmails = bundle
+    ? collectPersonEmails(bundle).map((raw) => ({ raw, lower: raw.toLowerCase() }))
+    : [];
   const hashIndex = verifier.hashIndex;
   const salt = verifier.salt?.trim() || '';
   const hashSet = hashIndex && salt ? new Set(hashIndex.hashes) : null;
+  const hmacMatchCache = hashSet ? new Map<string, string | null>() : undefined;
 
-  for (const seg of segments) {
-    const line = seg.text;
-    const lineNo = seg.line;
-    const lowerLine = line.toLowerCase();
-    const allowed = seg.inFinanceZone ? emptySet : nonFinanceAllowed;
-    const allowedNorm = seg.inFinanceZone ? emptySet : nonFinanceAllowedNorm;
-    const seenOnLine = new Set<string>();
+  const verify = (input: VerifyContentPrivacyInput): PrivacyFinding[] => {
+    const findings: PrivacyFinding[] = [];
+    const segments = extractPrivacySegments(input);
+    if (segments.length === 0) return findings;
 
-    const pushFinding = (finding: PrivacyFinding): void => {
-      const key = `${finding.section ?? ''}|${finding.maskedToken}`;
-      if (finding.type === 'hash_match' || finding.type === 'finance_context_name') {
-        if (seenOnLine.has(key)) return;
-      }
-      const dedupKey = `${finding.section ?? ''}|${finding.type}|${finding.maskedToken}`;
-      if (seenOnLine.has(dedupKey)) return;
-      seenOnLine.add(dedupKey);
-      seenOnLine.add(key);
-      findings.push(finding);
-    };
+    const nonFinanceAllowed = resolveAllowedOfficialNames(input.policy, verifier);
+    const nonFinanceAllowedNorm = new Set(
+      [...nonFinanceAllowed].map((t) => t.normalize('NFC').trim()),
+    );
 
-    for (const m of line.matchAll(PHONE_RE)) {
-      pushFinding({ line: lineNo, type: 'phone', maskedToken: maskToken(m[0]) });
-    }
-    for (const m of line.matchAll(PERSONAL_EMAIL_RE)) {
-      pushFinding({ line: lineNo, type: 'email', maskedToken: maskToken(m[0]) });
-    }
-    for (const m of line.matchAll(GENERIC_FAMILY_EVENT_RE)) {
-      pushFinding({
-        line: lineNo,
-        type: 'family_event',
-        maskedToken: maskToken(m[0]),
-      });
-    }
+    for (const seg of segments) {
+      const line = seg.text;
+      const lineNo = seg.line;
+      const lowerLine = line.toLowerCase();
+      const allowed = seg.inFinanceZone ? emptySet : nonFinanceAllowed;
+      const allowedNorm = seg.inFinanceZone ? emptySet : nonFinanceAllowedNorm;
+      const seenOnLine = new Set<string>();
 
-    if (bundle) {
-      for (const ph of bundlePhones) {
-        if (line.includes(ph)) {
-          pushFinding({ line: lineNo, type: 'phone', maskedToken: maskToken(ph) });
+      const pushFinding = (finding: PrivacyFinding): void => {
+        const key = `${finding.section ?? ''}|${finding.maskedToken}`;
+        if (finding.type === 'hash_match' || finding.type === 'finance_context_name') {
+          if (seenOnLine.has(key)) return;
         }
+        const dedupKey = `${finding.section ?? ''}|${finding.type}|${finding.maskedToken}`;
+        if (seenOnLine.has(dedupKey)) return;
+        seenOnLine.add(dedupKey);
+        seenOnLine.add(key);
+        findings.push(finding);
+      };
+
+      for (const m of line.matchAll(PHONE_RE)) {
+        pushFinding({ line: lineNo, type: 'phone', maskedToken: maskToken(m[0]) });
       }
-      for (const em of bundleEmails) {
-        if (lowerLine.includes(em.toLowerCase())) {
-          pushFinding({ line: lineNo, type: 'email', maskedToken: maskToken(em) });
-        }
+      for (const m of line.matchAll(PERSONAL_EMAIL_RE)) {
+        pushFinding({ line: lineNo, type: 'email', maskedToken: maskToken(m[0]) });
+      }
+      for (const m of line.matchAll(GENERIC_FAMILY_EVENT_RE)) {
+        pushFinding({
+          line: lineNo,
+          type: 'family_event',
+          maskedToken: maskToken(m[0]),
+        });
       }
 
-      // Track matched character ranges so shorter substrings (e.g., 2-char alias inside 3-char name) don't double-fire
-      const matchedRanges: Array<[number, number]> = [];
-      const overlaps = (start: number, end: number): boolean =>
-        matchedRanges.some(([s, e]) => start < e && end > s);
-
-      for (const token of bundleNames) {
-        if (!line.includes(token)) continue;
-        let searchFrom = 0;
-        while (true) {
-          const pos = line.indexOf(token, searchFrom);
-          if (pos === -1) break;
-          const end = pos + token.length;
-          searchFrom = pos + 1;
-
-          const prevChar = pos > 0 ? line[pos - 1]! : '';
-          const nextChar = end < line.length ? line[end]! : '';
-          if (/[가-힣]/.test(prevChar) || /[가-힣]/.test(nextChar)) {
-            continue;
+      if (bundle) {
+        for (const ph of bundlePhones) {
+          if (line.includes(ph)) {
+            pushFinding({ line: lineNo, type: 'phone', maskedToken: maskToken(ph) });
           }
-          if (overlaps(pos, end)) continue;
-          matchedRanges.push([pos, end]);
+        }
+        for (const em of bundleEmails) {
+          if (lowerLine.includes(em.lower)) {
+            pushFinding({ line: lineNo, type: 'email', maskedToken: maskToken(em.raw) });
+          }
+        }
 
-          if (allowed.has(token)) continue;
+        // Track matched character ranges so shorter substrings (e.g., 2-char alias inside 3-char name) don't double-fire
+        const matchedRanges: Array<[number, number]> = [];
+        const overlaps = (start: number, end: number): boolean =>
+          matchedRanges.some(([s, e]) => start < e && end > s);
 
+        for (const token of bundleNames) {
+          if (!line.includes(token)) continue;
+          let searchFrom = 0;
+          while (true) {
+            const pos = line.indexOf(token, searchFrom);
+            if (pos === -1) break;
+            const end = pos + token.length;
+            searchFrom = pos + 1;
+
+            const prevChar = pos > 0 ? line[pos - 1]! : '';
+            const nextChar = end < line.length ? line[end]! : '';
+            if (/[가-힣]/.test(prevChar) || /[가-힣]/.test(nextChar)) {
+              continue;
+            }
+            if (overlaps(pos, end)) continue;
+            matchedRanges.push([pos, end]);
+
+            if (allowed.has(token)) continue;
+
+            if (seg.inFinanceZone) {
+              pushFinding({
+                line: lineNo,
+                type: 'finance_context_name',
+                maskedToken: maskToken(token),
+                section: 'finance',
+              });
+            } else {
+              pushFinding({
+                line: lineNo,
+                type: 'masked_person',
+                maskedToken: maskToken(token),
+              });
+            }
+          }
+        }
+      }
+
+      if (hashIndex && hashSet && salt) {
+        const hashHits = scanTextWithHashSet(
+          line,
+          hashIndex,
+          hashSet,
+          salt,
+          allowedNorm,
+          hmacMatchCache,
+        );
+        for (const hit of hashHits) {
           if (seg.inFinanceZone) {
             pushFinding({
               line: lineNo,
               type: 'finance_context_name',
-              maskedToken: maskToken(token),
+              maskedToken: hit.maskedToken,
               section: 'finance',
             });
           } else {
             pushFinding({
               line: lineNo,
-              type: 'masked_person',
-              maskedToken: maskToken(token),
+              type: 'hash_match',
+              maskedToken: hit.maskedToken,
             });
           }
         }
       }
     }
 
-    if (hashIndex && hashSet && salt) {
-      const hashHits = scanTextWithHashSet(line, hashIndex, hashSet, salt, allowedNorm);
-      for (const hit of hashHits) {
-        if (seg.inFinanceZone) {
-          pushFinding({
-            line: lineNo,
-            type: 'finance_context_name',
-            maskedToken: hit.maskedToken,
-            section: 'finance',
-          });
-        } else {
-          pushFinding({
-            line: lineNo,
-            type: 'hash_match',
-            maskedToken: hit.maskedToken,
-          });
-        }
-      }
-    }
-  }
+    return findings;
+  };
 
-  return findings;
+  return {
+    verify,
+    resolveAllowedNames: (policy) => resolveAllowedOfficialNames(policy, verifier),
+  };
+}
+
+export function verifyContentPrivacy(
+  input: VerifyContentPrivacyInput,
+  verifier: PrivacyVerifierMaterial,
+): PrivacyFinding[] {
+  return createPrivacyVerifier(verifier).verify(input);
 }

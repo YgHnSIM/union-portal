@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import ExcelJS from 'exceljs';
+import type ExcelJS from 'exceljs';
 import { validateLedgerRecords } from '../domain/accounting.js';
 import {
   collectPersonNames,
@@ -126,6 +126,7 @@ export async function parseLedgerFromXlsx(
   xlsxPath: string,
   unitLookup: Map<string, string>,
 ): Promise<LedgerEntry[]> {
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(xlsxPath);
   const ws = wb.getWorksheet('통합원장');

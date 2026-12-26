@@ -1,13 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import * as parse5 from 'parse5';
-import type { DefaultTreeAdapterTypes } from 'parse5';
 import { validateLedgerRecords } from '../domain/accounting.js';
+import { listPublicBranchRoutes } from '../domain/branch-settlement.js';
 import { CATEGORY_REGISTRY } from '../domain/content-graph.js';
 import {
+  getAttr,
+  isElement,
+  parseHtmlDocument,
+  type AstDocument,
+  type AstNode,
+} from '../domain/html-ast.js';
+import {
+  createPrivacyVerifier,
   formatPrivacyFinding,
-  resolveAllowedOfficialNames,
-  verifyContentPrivacy,
   type PrivacyHashIndex,
   type PrivacyVerifierMaterial,
   type PrivacyZonePolicy,
@@ -27,12 +32,15 @@ import type {
   DocumentRecordV3,
   Unit,
 } from '../domain/types.js';
-import { FileSystemContentSource } from '../storage/content-source.js';
+import {
+  FileSystemContentSource,
+  type ContentSource,
+} from '../storage/content-source.js';
 import { readConfiguredPrivacySalt } from '../storage/privacy-salt.js';
 import type { UnionRepositories } from '../storage/repositories.js';
-import { findMarkdownSyntaxResidues } from './mom-renderer.js';
+import { findMarkdownSyntaxResidues } from './markdown-residues.js';
 import { SITE_BASE_URL, canonicalUrlForRoute } from './shell.js';
-import { isElement } from '../domain/statement-document.js';
+import { readJsonFile } from './site-context.js';
 
 export interface ValidateSiteOptions {
   projectRoot: string;
@@ -41,6 +49,7 @@ export interface ValidateSiteOptions {
   repos?: UnionRepositories;
   salt?: string;
   currentYm?: string;
+  contentSource?: ContentSource;
 }
 
 export interface ValidateSiteResult {
@@ -53,24 +62,37 @@ export interface ValidateSiteResult {
   warnings: string[];
 }
 
-function readJson<T>(filePath: string): T {
-  return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')) as T;
+interface SiteDirectoryIndex {
+  files: Set<string>;
+  dirs: Set<string>;
+  htmlFiles: Array<{ absPath: string; relPosix: string }>;
 }
 
-function listFilesRecursive(dir: string, suffix?: string): string[] {
-  if (!fs.existsSync(dir)) return [];
-  const results: string[] = [];
-  const walk = (cur: string): void => {
+function indexSiteDirectory(siteDir: string): SiteDirectoryIndex {
+  const files = new Set<string>();
+  const dirs = new Set<string>(['']);
+  const htmlFiles: Array<{ absPath: string; relPosix: string }> = [];
+
+  const walk = (cur: string, relPrefix: string): void => {
     for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
       const target = path.join(cur, entry.name);
-      if (entry.isDirectory()) walk(target);
-      else if (entry.isFile() && (!suffix || entry.name.endsWith(suffix))) {
-        results.push(target);
+      const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        dirs.add(relPosix);
+        walk(target, relPosix);
+      } else if (entry.isFile()) {
+        files.add(relPosix);
+        if (entry.name.endsWith('.html')) {
+          htmlFiles.push({ absPath: target, relPosix });
+        }
       }
     }
   };
-  walk(dir);
-  return results;
+
+  if (fs.existsSync(siteDir)) {
+    walk(siteDir, '');
+  }
+  return { files, dirs, htmlFiles };
 }
 
 interface ExtractedStructure {
@@ -80,36 +102,14 @@ interface ExtractedStructure {
   links: Array<{ tag: string; attr: string; value: string }>;
 }
 
-function inspectHtmlAst(html: string): {
-  parseErrors: string[];
-  extracted: ExtractedStructure;
-} {
-  const parseErrors: string[] = [];
-  const ast = parse5.parse(html, {
-    onParseError: (err) => {
-      // Ignore benign duplicate/trailing formatting hints; catch structural tag mismatches
-      if (
-        err.code === 'unexpected-solidus-in-tag' ||
-        err.code === 'unexpected-null-character' ||
-        err.code === 'abrupt-closing-of-empty-comment' ||
-        err.code === 'end-tag-with-attributes' ||
-        err.code === 'end-tag-with-trailing-solidus'
-      ) {
-        parseErrors.push(`L${err.startLine}:${err.startCol} ${err.code}`);
-      }
-    },
-  });
-
+function extractHtmlStructure(ast: AstDocument): ExtractedStructure {
   let hasViewport = false;
   let robotsContent: string | undefined;
   const visibleArchiveChunks: string[] = [];
   const links: Array<{ tag: string; attr: string; value: string }> = [];
 
-  const getAttr = (el: DefaultTreeAdapterTypes.Element, name: string): string | undefined =>
-    el.attrs.find((a) => a.name.toLowerCase() === name)?.value;
-
   const walk = (
-    node: DefaultTreeAdapterTypes.Node,
+    node: AstNode,
     inHead: boolean,
     skipText: boolean,
     skipCode: boolean,
@@ -163,13 +163,10 @@ function inspectHtmlAst(html: string): {
   walk(ast, false, false, false);
 
   return {
-    parseErrors,
-    extracted: {
-      hasViewport,
-      robotsContent,
-      visibleArchiveText: visibleArchiveChunks.join(' '),
-      links,
-    },
+    hasViewport,
+    robotsContent,
+    visibleArchiveText: visibleArchiveChunks.join(' '),
+    links,
   };
 }
 
@@ -183,13 +180,14 @@ export async function validateSite(
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  // 1. Source Graph validation
-  const contentSource = new FileSystemContentSource(projectRoot);
+  // 1. Source Graph validation (via injected or filesystem ContentSource)
+  const contentSource =
+    options.contentSource ?? new FileSystemContentSource(projectRoot);
   const graph = contentSource.load();
-  const coaCfg = readJson<{ accounts: Account[] }>(
+  const coaCfg = readJsonFile<{ accounts: Account[] }>(
     path.join(projectRoot, 'config', 'coa.json'),
   );
-  const unitsCfg = readJson<{ units: Unit[] }>(
+  const unitsCfg = readJsonFile<{ units: Unit[] }>(
     path.join(projectRoot, 'config', 'units.json'),
   );
   const publicDir = path.join(projectRoot, 'data', 'public');
@@ -212,27 +210,24 @@ export async function validateSite(
 
   const bylawsSuite = contentSource.loadBylawsSuite();
   const precedents = contentSource.loadStandalonePrecedents();
-  const routeManifest = buildSiteRouteManifest({
-    graph,
-    studyGuides: studyValidation.data,
-    bylawsSuite,
-    precedents,
-  });
-  const contractByRoute = new Map<string, SiteRouteContract>();
-  for (const contract of routeManifest) {
-    contractByRoute.set(contract.route, contract);
-  }
 
-  // 2. Load privacy verification material
-  const officialsJson = readJson<PublicOfficialsJson>(
-    path.join(publicDir, 'public_officials.json'),
-  );
+  // 2. Load privacy verification material & compile single session verifier
+  const officialsPath = path.join(publicDir, 'public_officials.json');
+  const officialsRawText = fs.readFileSync(officialsPath, 'utf8');
+  const officialsJson = JSON.parse(
+    officialsRawText.replace(/^\uFEFF/, ''),
+  ) as PublicOfficialsJson;
+
   const hashIndexPath = path.join(publicDir, 'privacy_hashes.json');
   let hashIndex: PrivacyHashIndex | undefined;
   if (fs.existsSync(hashIndexPath)) {
-    hashIndex = readJson<PrivacyHashIndex>(hashIndexPath);
+    hashIndex = readJsonFile<PrivacyHashIndex>(hashIndexPath);
   }
-  const salt = options.salt?.trim() || (ciMode ? process.env.PRIVACY_HMAC_SALT?.trim() : readConfiguredPrivacySalt(projectRoot));
+  const salt =
+    options.salt?.trim() ||
+    (ciMode
+      ? process.env.PRIVACY_HMAC_SALT?.trim()
+      : readConfiguredPrivacySalt(projectRoot));
 
   if (ciMode && (!salt || !hashIndex)) {
     errors.push(
@@ -244,66 +239,121 @@ export async function validateSite(
   if (!ciMode && options.repos) {
     bundle = await options.repos.people.getDirectoryBundle();
   }
-  const verifier: PrivacyVerifierMaterial = {
+  const verifierMaterial: PrivacyVerifierMaterial = {
     bundle,
     officialsJson,
     hashIndex,
     salt,
   };
+  const privacyVerifier = createPrivacyVerifier(verifierMaterial);
 
-  // 3. Validate public ledger JSON math, COA, and formula cells
+  // 3. Validate public ledger JSON once (math, COA, formula errors) & verify built copy parity
   let ledgerRecordsChecked = 0;
-  for (const ledgerRel of [
-    path.join(publicDir, 'ledger_public.json'),
-    path.join(siteDir, 'accounting', 'data', 'public_ledger.json'),
-  ]) {
-    if (!fs.existsSync(ledgerRel)) {
-      errors.push(`공개 원장 파일이 없습니다: ${path.relative(projectRoot, ledgerRel)}`);
-      continue;
-    }
-    const pub = readJson<PublicLedgerJson>(ledgerRel);
+  let months: string[] = [];
+  let years: number[] = [];
+
+  const sourceLedgerPath = path.join(publicDir, 'ledger_public.json');
+  let sourceLedgerText: string | null = null;
+  let sourceLedgerCanonical: string | null = null;
+
+  if (!fs.existsSync(sourceLedgerPath)) {
+    errors.push(
+      `공개 원장 파일이 없습니다: ${path.relative(projectRoot, sourceLedgerPath)}`,
+    );
+  } else {
+    sourceLedgerText = fs.readFileSync(sourceLedgerPath, 'utf8');
+    const pub = JSON.parse(
+      sourceLedgerText.replace(/^\uFEFF/, ''),
+    ) as PublicLedgerJson;
+    sourceLedgerCanonical = JSON.stringify(pub);
     ledgerRecordsChecked = pub.records.length;
+
     const entries = publicLedgerToEntries(pub);
     const math = validateLedgerRecords(entries, coaCfg.accounts);
     errors.push(...math.errors);
 
-    for (const r of pub.records) {
-      for (const fieldVal of [r.target, r.note, r.memo, r.mok, r.unit]) {
-        if (/^=/.test(fieldVal) || /#(?:REF!|VALUE!|NAME\?|N\/A|DIV\/0!)/.test(fieldVal)) {
-          errors.push(`수식/시트 오류 잔재 (${r.tx_id}): ${fieldVal}`);
-        }
+    months = [...new Set(entries.map((r) => r.ym).filter(Boolean))].sort();
+    years = [...new Set(entries.map((r) => r.year).filter(Boolean))].sort(
+      (a, b) => a - b,
+    );
+  }
+
+  const builtLedgerPath = path.join(
+    siteDir,
+    'accounting',
+    'data',
+    'public_ledger.json',
+  );
+  if (!fs.existsSync(builtLedgerPath)) {
+    errors.push(
+      `공개 원장 파일이 없습니다: ${path.relative(projectRoot, builtLedgerPath)}`,
+    );
+  } else if (sourceLedgerCanonical !== null) {
+    try {
+      const builtPub = readJsonFile<PublicLedgerJson>(builtLedgerPath);
+      if (JSON.stringify(builtPub) !== sourceLedgerCanonical) {
+        errors.push(
+          '빌드된 공개 원장(_site/accounting/data/public_ledger.json)이 data/public/ledger_public.json과 일치하지 않습니다.',
+        );
       }
+    } catch (err) {
+      errors.push(
+        `빌드된 공개 원장 JSON 파싱 오류 (_site/accounting/data/public_ledger.json): ${(err as Error).message}`,
+      );
     }
   }
 
-  // 4. Scan data/public/*.json strict zero-PII via unified verifyContentPrivacy
-  for (const jsonName of [
-    'ledger_public.json',
-    'org_summary.json',
-    'document_ledger_links.json',
-  ]) {
+  // Build complete route manifest including monthly/annual/branch accounting reports
+  const publicBranchRoutes = listPublicBranchRoutes(
+    branchValidation.data,
+    unitsCfg.units,
+  );
+  const routeManifest = buildSiteRouteManifest({
+    graph,
+    studyGuides: studyValidation.data,
+    bylawsSuite,
+    precedents,
+    months,
+    years,
+    publicBranchRoutes,
+  });
+  const contractByRoute = new Map<string, SiteRouteContract>();
+  for (const contract of routeManifest) {
+    contractByRoute.set(contract.route, contract);
+  }
+
+  // 4. Scan data/public/*.json strict zero-PII via compiled session verifier
+  if (sourceLedgerText !== null) {
+    const findings = privacyVerifier.verify({
+      format: 'text',
+      content: sourceLedgerText,
+      policy: { mode: 'zero_pii' },
+    });
+    for (const f of findings) {
+      errors.push(formatPrivacyFinding('data/public/ledger_public.json', f));
+    }
+  }
+  for (const jsonName of ['org_summary.json', 'document_ledger_links.json']) {
     const p = path.join(publicDir, jsonName);
     if (!fs.existsSync(p)) continue;
-    const findings = verifyContentPrivacy(
-      { format: 'text', content: fs.readFileSync(p, 'utf8'), policy: { mode: 'zero_pii' } },
-      verifier,
-    );
+    const findings = privacyVerifier.verify({
+      format: 'text',
+      content: fs.readFileSync(p, 'utf8'),
+      policy: { mode: 'zero_pii' },
+    });
     for (const f of findings) {
       errors.push(formatPrivacyFinding(`data/public/${jsonName}`, f));
     }
   }
-  if (fs.existsSync(path.join(publicDir, 'public_officials.json'))) {
+  {
     const allowedAllOfficials = new Set(
       officialsJson.officials.map((o) => o.name).filter(Boolean),
     );
-    const findings = verifyContentPrivacy(
-      {
-        format: 'text',
-        content: fs.readFileSync(path.join(publicDir, 'public_officials.json'), 'utf8'),
-        policy: { mode: 'allowlist', allowedNames: allowedAllOfficials },
-      },
-      verifier,
-    );
+    const findings = privacyVerifier.verify({
+      format: 'text',
+      content: officialsRawText,
+      policy: { mode: 'allowlist', allowedNames: allowedAllOfficials },
+    });
     for (const f of findings) {
       errors.push(formatPrivacyFinding('data/public/public_officials.json', f));
     }
@@ -316,20 +366,19 @@ export async function validateSite(
     'branch-settlements.json',
   );
   if (fs.existsSync(branchSettlementsPath)) {
-    const findings = verifyContentPrivacy(
-      {
-        format: 'text',
-        content: fs.readFileSync(branchSettlementsPath, 'utf8'),
-        policy: { mode: 'zero_pii' },
-      },
-      verifier,
-    );
+    const findings = privacyVerifier.verify({
+      format: 'text',
+      content: fs.readFileSync(branchSettlementsPath, 'utf8'),
+      policy: { mode: 'zero_pii' },
+    });
     for (const f of findings) {
-      errors.push(formatPrivacyFinding('_source/accounting/branch-settlements.json', f));
+      errors.push(
+        formatPrivacyFinding('_source/accounting/branch-settlements.json', f),
+      );
     }
   }
 
-  // 5. Inspect built _site/
+  // 5. Inspect built _site/ (single directory walk -> O(1) Set lookups)
   if (!fs.existsSync(siteDir)) {
     errors.push(`빌드 결과 디렉터리가 없습니다: ${siteDir}`);
     return {
@@ -343,15 +392,16 @@ export async function validateSite(
     };
   }
 
+  const siteIndex = indexSiteDirectory(siteDir);
   const sitemapPath = path.join(siteDir, 'sitemap.xml');
-  const sitemapContent = fs.existsSync(sitemapPath)
+  const sitemapContent = siteIndex.files.has('sitemap.xml')
     ? fs.readFileSync(sitemapPath, 'utf8')
     : '';
   if (!sitemapContent) {
     errors.push('_site/sitemap.xml 파일이 없습니다.');
   }
   const robotsTxtPath = path.join(siteDir, 'robots.txt');
-  const robotsTxt = fs.existsSync(robotsTxtPath)
+  const robotsTxt = siteIndex.files.has('robots.txt')
     ? fs.readFileSync(robotsTxtPath, 'utf8')
     : '';
   const sitemapBaseMatch = robotsTxt.match(/^Sitemap:\s*(\S+?)\/sitemap\.xml\s*$/m);
@@ -371,14 +421,14 @@ export async function validateSite(
     }
   }
 
-  const publicLinksJsPath = path.join(siteDir, 'accounting', 'data', 'public_links.js');
-  const publicLinksJsContent = fs.existsSync(publicLinksJsPath)
-    ? fs.readFileSync(publicLinksJsPath, 'utf8')
+  const publicLinksRel = 'accounting/data/public_links.js';
+  const publicLinksJsContent = siteIndex.files.has(publicLinksRel)
+    ? fs.readFileSync(path.join(siteDir, ...publicLinksRel.split('/')), 'utf8')
     : '';
 
-  // Enforce unified route manifest contracts (documents, study guides, bylaws suite, precedents)
+  // Enforce unified route manifest contracts (documents, study guides, accounting reports, bylaws, precedents)
   for (const contract of routeManifest) {
-    const builtFile = path.join(siteDir, ...contract.route.split('/'));
+    const existsInSite = siteIndex.files.has(contract.route);
     const canonicalLoc = canonicalUrlForRoute(contract.route, sitemapBaseUrl);
     const routeInSitemap =
       sitemapLocSet.has(canonicalLoc) ||
@@ -388,12 +438,14 @@ export async function validateSite(
       (contract.linkRestriction === 'all_public_pages' &&
         sitemapContent.includes(path.posix.basename(contract.route)));
 
-    if (contract.mustNotExist && fs.existsSync(builtFile)) {
+    if (contract.mustNotExist && existsInSite) {
       errors.push(`internal_only 문서가 공개 빌드에 포함되었습니다: ${contract.route}`);
     }
-    if (contract.mustExist && !fs.existsSync(builtFile)) {
+    if (contract.mustExist && !existsInSite) {
       if (contract.kind === 'study_guide') {
         errors.push(`학습자료 HTML이 빌드되지 않았습니다: ${contract.route}`);
+      } else if (contract.kind === 'accounting') {
+        errors.push(`회계 페이지 HTML이 빌드되지 않았습니다: ${contract.route}`);
       } else if (contract.visibility === 'unlisted') {
         errors.push(`unlisted 문서 HTML이 빌드되지 않았습니다: ${contract.route}`);
       } else {
@@ -411,6 +463,8 @@ export async function validateSite(
     } else if (contract.includeInSitemap && !routeInSitemap) {
       if (contract.kind === 'study_guide') {
         errors.push(`공개 학습자료가 sitemap.xml에 누락되었습니다: ${contract.route}`);
+      } else if (contract.kind === 'accounting') {
+        errors.push(`회계 페이지가 sitemap.xml에 누락되었습니다: ${contract.route}`);
       } else {
         errors.push(`public 문서가 sitemap.xml에 누락되었습니다: ${contract.route}`);
       }
@@ -434,29 +488,26 @@ export async function validateSite(
   // Union of allowed officials across listed public docs (for archive index pages)
   const allPublicDocOfficialNames = new Set<string>();
   for (const doc of graph.listedDocuments) {
-    const docAllowed = resolveAllowedOfficialNames(
-      {
-        mode: 'tiered_public_activity',
-        refDate: doc.dates.eventOn ?? doc.dates.publishedOn ?? null,
-        currentYm,
-        allowHistoricalOfficials: Boolean(
-          !doc.dates.eventOn && doc.topicIds.includes('union-history'),
-        ),
-      },
-      verifier,
-    );
+    const docAllowed = privacyVerifier.resolveAllowedNames({
+      mode: 'tiered_public_activity',
+      refDate: doc.dates.eventOn ?? doc.dates.publishedOn ?? null,
+      currentYm,
+      allowHistoricalOfficials: Boolean(
+        !doc.dates.eventOn && doc.topicIds.includes('union-history'),
+      ),
+    });
     for (const n of docAllowed) allPublicDocOfficialNames.add(n);
   }
 
-  // Scan all HTML files in _site/
-  const htmlFiles = listFilesRecursive(siteDir, '.html');
+  // Scan all HTML files in _site/ with single-pass parse5 AST + memoized privacy verifier
   let linksChecked = 0;
 
-  for (const htmlFile of htmlFiles) {
-    const relPosix = path.relative(siteDir, htmlFile).replace(/\\/g, '/');
-    const fileDir = path.dirname(htmlFile);
+  for (const { absPath: htmlFile, relPosix } of siteIndex.htmlFiles) {
+    const fileDirPosix = path.posix.dirname(relPosix);
+    const baseDirPosix = fileDirPosix === '.' ? '' : fileDirPosix;
     const rawHtml = fs.readFileSync(htmlFile, 'utf8');
-    const { parseErrors, extracted } = inspectHtmlAst(rawHtml);
+    const { ast, parseErrors } = parseHtmlDocument(rawHtml);
+    const extracted = extractHtmlStructure(ast);
 
     for (const perr of parseErrors) {
       errors.push(`${relPosix}: HTML 구문 오류 (${perr})`);
@@ -509,9 +560,9 @@ export async function validateSite(
           } catch {
             // keep clean
           }
-          const resolvedFromSite = path
-            .relative(siteDir, path.resolve(fileDir, decoded))
-            .replace(/\\/g, '/');
+          const resolvedFromSite = path.posix.normalize(
+            baseDirPosix ? `${baseDirPosix}/${decoded}` : decoded,
+          );
           if (resolvedFromSite === forbidden.route) return true;
           return forbidden.kind !== 'study_guide' && lk.value.includes(fBase);
         });
@@ -521,11 +572,14 @@ export async function validateSite(
       }
     }
 
-    // Verify links and check unsafe schemes
+    // Verify internal links against in-memory siteIndex (O(1) Set lookups, 0 fs syscalls)
     for (const lk of extracted.links) {
       const rawVal = lk.value.trim();
       if (!rawVal || rawVal.startsWith('#')) continue;
-      if (/^\s*(javascript|vbscript):/i.test(rawVal) || /^\s*data:text\/html/i.test(rawVal)) {
+      if (
+        /^\s*(javascript|vbscript):/i.test(rawVal) ||
+        /^\s*data:text\/html/i.test(rawVal)
+      ) {
         errors.push(`${relPosix}: 위험한 URL 스킴 (${lk.tag}[${lk.attr}]="${rawVal}")`);
         continue;
       }
@@ -548,14 +602,22 @@ export async function validateSite(
         errors.push(`${relPosix}: 루트 절대경로 대신 상대경로를 사용하세요 (${rawVal})`);
         continue;
       }
-      let resolved = path.resolve(fileDir, decodedRel);
-      if (decodedRel.endsWith('/') || (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory())) {
-        resolved = path.join(resolved, 'index.html');
-      }
-      const relFromSite = path.relative(siteDir, resolved);
-      if (relFromSite.startsWith('..') || path.isAbsolute(relFromSite)) {
+
+      const joined = baseDirPosix ? `${baseDirPosix}/${decodedRel}` : decodedRel;
+      let normalized = path.posix.normalize(joined);
+      if (normalized === '..' || normalized.startsWith('../') || path.posix.isAbsolute(normalized)) {
         errors.push(`${relPosix}: 사이트 외부 경로 참조 (${rawVal})`);
-      } else if (!fs.existsSync(resolved)) {
+        continue;
+      }
+      if (normalized === '.' || normalized === './') {
+        normalized = 'index.html';
+      } else if (normalized.endsWith('/')) {
+        normalized = `${normalized}index.html`;
+      } else if (siteIndex.dirs.has(normalized)) {
+        normalized = `${normalized}/index.html`;
+      }
+
+      if (!siteIndex.files.has(normalized)) {
         errors.push(`${relPosix}: 깨진 내부 링크/에셋 (${lk.tag}[${lk.attr}]="${rawVal}")`);
       }
     }
@@ -568,7 +630,7 @@ export async function validateSite(
       }
     }
 
-    // Dual-zone privacy verification on built HTML via unified verifyContentPrivacy
+    // Dual-zone privacy verification reusing pre-parsed AST & compiled session verifier
     let policy: PrivacyZonePolicy | null = null;
     if (
       relPosix === 'index.html' ||
@@ -598,10 +660,12 @@ export async function validateSite(
     }
 
     if (policy) {
-      const findings = verifyContentPrivacy(
-        { format: 'html', content: rawHtml, policy },
-        verifier,
-      );
+      const findings = privacyVerifier.verify({
+        format: 'html',
+        content: rawHtml,
+        parsedAst: ast,
+        policy,
+      });
       for (const f of findings) {
         errors.push(formatPrivacyFinding(relPosix, f));
       }
@@ -611,7 +675,7 @@ export async function validateSite(
   return {
     ok: errors.length === 0,
     mode: ciMode ? 'ci' : 'local',
-    htmlFilesChecked: htmlFiles.length,
+    htmlFilesChecked: siteIndex.htmlFiles.length,
     linksChecked,
     ledgerRecordsChecked,
     errors,

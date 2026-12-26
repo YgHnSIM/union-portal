@@ -3,8 +3,8 @@ import path from 'node:path';
 import { validateLedgerRecords } from '../domain/accounting.js';
 import {
   computePrivacyHashes,
+  createPrivacyVerifier,
   formatPrivacyFinding,
-  verifyContentPrivacy,
   type PrivacyFinding,
   type PrivacyHashIndex,
   type PrivacyVerifierMaterial,
@@ -69,6 +69,7 @@ export async function runPrivacyAudit(options: {
     hashIndex: salt ? hashIndex : undefined,
     salt: salt ?? undefined,
   };
+  const publicVerifier = createPrivacyVerifier(verifier);
 
   // 1. Validate public ledger JSON math & COA
   const publicLedgerErrors: string[] = [];
@@ -113,10 +114,11 @@ export async function runPrivacyAudit(options: {
       fname === 'public_officials.json'
         ? { mode: 'allowlist' as const, allowedNames: allowedAllOfficials }
         : { mode: 'zero_pii' as const };
-    const findings = verifyContentPrivacy(
-      { format: 'text', content: text, policy },
-      verifier,
-    );
+    const findings = publicVerifier.verify({
+      format: 'text',
+      content: text,
+      policy,
+    });
     for (const f of findings) {
       publicPrivacyErrors.push(formatPrivacyFinding(fname, f));
     }
@@ -128,7 +130,7 @@ export async function runPrivacyAudit(options: {
   const graph = contentSource.load();
   const documentFindings: DocumentAuditSummary[] = [];
   let documentsAudited = 0;
-  const bundleOnlyVerifier: PrivacyVerifierMaterial = { bundle };
+  const bundleOnlyVerifier = createPrivacyVerifier({ bundle });
 
   for (const doc of graph.documents) {
     if (doc.workflow.visibility === 'internal_only') continue;
@@ -143,18 +145,18 @@ export async function runPrivacyAudit(options: {
     const combinedFindings: PrivacyFinding[] = [];
 
     // Audit title & summary metadata for non-internal documents
-    const metaFindings = verifyContentPrivacy(
-      { format: 'text', content: `${doc.title}\n${doc.summary}`, policy },
-      bundleOnlyVerifier,
-    ).map((f) => ({ ...f, line: 0, section: 'metadata' }));
+    const metaFindings = bundleOnlyVerifier
+      .verify({ format: 'text', content: `${doc.title}\n${doc.summary}`, policy })
+      .map((f) => ({ ...f, line: 0, section: 'metadata' }));
     combinedFindings.push(...metaFindings);
 
     const docSrc = contentSource.readDocumentSource(doc.id, graph);
     if (docSrc) {
-      const bodyFindings = verifyContentPrivacy(
-        { format: docSrc.format, content: docSrc.content, policy },
-        bundleOnlyVerifier,
-      );
+      const bodyFindings = bundleOnlyVerifier.verify({
+        format: docSrc.format,
+        content: docSrc.content,
+        policy,
+      });
       combinedFindings.push(...bodyFindings);
     }
 
@@ -209,14 +211,14 @@ export async function runPrivacyAudit(options: {
       );
     }
 
-    const metaFindings = verifyContentPrivacy(
-      { format: 'text', content: metaChunks.join('\n'), policy },
-      bundleOnlyVerifier,
-    ).map((f) => ({ ...f, line: 0, section: 'study-manifest' }));
-    const bodyFindings = verifyContentPrivacy(
-      { format: 'html', content: guide.bodyHtml, policy },
-      bundleOnlyVerifier,
-    );
+    const metaFindings = bundleOnlyVerifier
+      .verify({ format: 'text', content: metaChunks.join('\n'), policy })
+      .map((f) => ({ ...f, line: 0, section: 'study-manifest' }));
+    const bodyFindings = bundleOnlyVerifier.verify({
+      format: 'html',
+      content: guide.bodyHtml,
+      policy,
+    });
     const combinedFindings = [...metaFindings, ...bodyFindings];
 
     if (combinedFindings.length > 0) {
@@ -264,10 +266,11 @@ export async function runPrivacyAudit(options: {
   for (const item of unionZeroPiiItems) {
     if (item.rawText === null) continue;
     documentsAudited += 1;
-    const findings = verifyContentPrivacy(
-      { format: item.format, content: item.rawText, policy: { mode: 'zero_pii' } },
-      bundleOnlyVerifier,
-    );
+    const findings = bundleOnlyVerifier.verify({
+      format: item.format,
+      content: item.rawText,
+      policy: { mode: 'zero_pii' },
+    });
     if (findings.length > 0) {
       documentFindings.push({
         docId: item.docId,
@@ -283,10 +286,11 @@ export async function runPrivacyAudit(options: {
   const precedents = contentSource.loadStandalonePrecedents();
   for (const item of precedents) {
     documentsAudited += 1;
-    const findings = verifyContentPrivacy(
-      { format: 'html', content: item.html, policy: { mode: 'zero_pii' } },
-      bundleOnlyVerifier,
-    );
+    const findings = bundleOnlyVerifier.verify({
+      format: 'html',
+      content: item.html,
+      policy: { mode: 'zero_pii' },
+    });
     if (findings.length > 0) {
       documentFindings.push({
         docId: `precedent:${item.slug}`,
