@@ -46,9 +46,3 @@ export function parseYamlFrontmatter<T = Record<string, unknown>>(
     body,
   };
 }
-
-export function serializeYamlFrontmatter(frontmatter: unknown, body: string): string {
-  const yamlText = YAML.stringify(frontmatter, { lineWidth: 0 });
-  const cleanBody = body.replace(/^\uFEFF/, '').trimStart();
-  return `---\n${yamlText}---\n\n${cleanBody}${cleanBody.endsWith('\n') ? '' : '\n'}`;
-}

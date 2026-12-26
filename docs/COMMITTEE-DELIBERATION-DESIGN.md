@@ -141,7 +141,7 @@ flowchart LR
 2. **직인 비공개 격리**: 위원장 직인 원본 이미지는 R2 비공개 버킷에만 보관하며, `drafting`·`voting`·`rejected` 상태에서는 클라이언트로 절대 내려보내지 않습니다.
 3. **`[표결 시작]` 시점 사전 형식 검증 (Pre-Vote Gate)**: 승인 후 본문 수정이 불가능하므로 표결 개시 직전에 정식 조판 필수 조건을 자동 검사합니다.
    * **공문(`official_letter`)**: `수신(receiver)`, `제목`, `본문 블록 1개 이상`, `공문 붙임(annex_official) 첨부파일`과 붙임 목록 일치 여부.
-   * **성명서(`statement`)**: [statement-fragment.ts](../src/site/statement-fragment.ts) 허용 규격(`intro`, `section`, `demands`, `closing` 구조 및 단일 `closing-block`, 마지막 행 `closing-text`) 유효성 통과 여부.
+   * **성명서(`statement`)**: [statement-document.ts](../src/domain/statement-document.ts) 허용 규격(`intro`, `section`, `demands`, `closing` 구조 및 단일 `closing-block`, 마지막 행 `closing-text`) 유효성 통과 여부.
    * **자유안건(`freeform`)**: `제목`, `본문 블록 1개 이상`.
 4. **승인 후 본문 영구 동결 + 출력 옵션만 허용**: 가결(`approved`) 시 본문은 영구 읽기 전용으로 전환되며, 정식 미리보기에서는 **출력 형식 옵션**(예: 공문 `위원장 직인 날인 포함 / 생략`, 성명서 `A2 대자보 규격 / A4 배포 규격`)만 선택할 수 있습니다. 가결 뒤 문구 수정이 필요하면 `[개정판 재상정]`으로 새 안건 또는 새 리비전·재표결 절차를 거칩니다.
 
@@ -211,7 +211,7 @@ stateDiagram-v2
 1. **공문 (`official_letter`)**
    * `meta_json`: `{ receiver: string, via?: string, docDate: string, senderTitle: string, sealDefault: boolean, footerContact?: string }`
    * `blocks_json` `kind`: `paragraph`(본문 문단), `numbered_item`(번호 항목), `annex_note`(붙임 보충 문구 — 실제 `attachments` 중 `annex_official` 항목 자동 목록화 후 `끝.` 마감)
-2. **성명서 (`statement`)** — [statement-fragment.ts](../src/site/statement-fragment.ts) 100% 호환
+2. **성명서 (`statement`)** — [statement-document.ts](../src/domain/statement-document.ts) 100% 호환
    * `meta_json`: `{ slug: string, summary: string, publishedOn: string, eventOn?: string, topicIds: string[], titleLines?: string[] }`
    * `blocks_json` `kind`: `intro` → `section.intro-section`, `section` → `section > h2.section-title + p.body-text`, `demands` → `div.demands > ol > li`, `closing` → `div.closing-block > p.closing-highlight + p.closing-text`
 3. **자유 서식 안건 (`freeform`)**
@@ -257,7 +257,7 @@ stateDiagram-v2
 
 1. **공문 자동 채번**: `approved` 전환 시 연도별 원자적 시퀀스로 `물류노조 제YYYY-NN호`(예: `물류노조 제2026-15호`) 확정 부여. [bylaws.md](../_source/union/bylaws.md) 제31조에 따라 발신 명의는 `우체국물류지원단 물류노동조합 위원장`.
 2. **성명서 반입 패키지 (`*.body.html` + `catalog.json` 조각)**:
-   * [_source/statement/README.md](../_source/statement/README.md) 및 [src/site/statement-fragment.ts](../src/site/statement-fragment.ts) 허용 태그(`section`, `h2`, `p`, `div`, `ol`, `ul`, `li`, `strong`, `em`, `br`, `a`)와 허용 클래스(`intro-section`, `section-title`, `body-text`, `no-indent`, `demands`, `closing-block`, `closing-highlight`, `closing-text`)만 생성하고, 스크립트·인라인 스타일·이벤트 속성은 전면 차단합니다.
+   * [_source/statement/README.md](../_source/statement/README.md) 및 [src/domain/statement-document.ts](../src/domain/statement-document.ts) 허용 태그(`section`, `h2`, `p`, `div`, `ol`, `ul`, `li`, `strong`, `em`, `br`, `a`)와 허용 클래스(`intro-section`, `section-title`, `body-text`, `no-indent`, `demands`, `closing-block`, `closing-highlight`, `closing-text`)만 생성하고, 스크립트·인라인 스타일·이벤트 속성은 전면 차단합니다.
    * 함께 생성되는 `catalog.json` 조각은 `id: "statement:<slug>"`, `category: "statement"`, `route: "statement/<slug>.html"`, `workflow: { status: "approved", visibility: "unlisted" }` 기본값으로 제공되어 `union-portal` 로컬에서 검증·빌드 후 공개합니다.
 3. **회의록(`mom`) 반영용 요약 마크다운**:
    ```markdown

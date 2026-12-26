@@ -2260,11 +2260,11 @@
             <li><strong><code>privacy_hashes.json</code></strong>: 모든 성명·금칙어·<code>exact</code> 별칭·전화번호(숫자형 포함)·이메일을 <code>HMAC-SHA256(token, salt)</code>로 일방향 해싱한 지문 목록과 한글 길이 인덱스(<code>hangulLengths</code>)만 저장합니다.</li>
           </ul>
 
-          <h3>7.5 자료실 콘텐츠 그래프 v3 및 문서 렌더러 (<code>content-graph.ts</code>, <code>content-source.ts</code>, <code>mom-renderer.ts</code>, <code>statement-fragment.ts</code>)</h3>
+          <h3>7.5 자료실 콘텐츠 그래프 v3 및 문서 렌더러 (<code>content-graph.ts</code>, <code>content-source.ts</code>, <code>mom-renderer.ts</code>, <code>statement-document.ts</code>)</h3>
           <ul>
-            <li><strong><code>content-graph.ts</code> &amp; <code>content-source.ts</code></strong>: 파일시스템 I/O를 <code>src/storage/content-source.ts</code>(<code>FileSystemContentSource</code>, <code>loadContentGraph</code>, <code>validateSourceTree</code>)로 분리하고, 도메인의 <code>content-graph.ts</code>(<code>buildContentGraphFromSnapshot</code>)는 스냅샷만 받아 <code>Ajv</code>(JSON Schema Draft 2020-12 strict 모드) 검증과 <code>route</code> 안전성·날짜 순서·주제/출처/관련문서 상호 참조·<code>socialImage</code> 존재 검증을 순수 함수로 수행합니다.</li>
+            <li><strong><code>content-graph.ts</code> &amp; <code>content-source.ts</code></strong>: 파일시스템 I/O를 <code>src/storage/content-source.ts</code>(<code>FileSystemContentSource</code>, <code>loadContentGraph</code>)로 분리하고, 도메인의 <code>content-graph.ts</code>(<code>buildContentGraphFromSnapshot</code>)는 스냅샷만 받아 <code>Ajv</code>(JSON Schema Draft 2020-12 strict 모드) 검증과 <code>route</code> 안전성·날짜 순서·주제/출처/관련문서 상호 참조·<code>socialImage</code> 존재 검증을 순수 함수로 수행합니다.</li>
             <li><strong><code>mom-renderer.ts</code></strong>: 회의록을 <code>markdown-it</code>(<code>html: false</code>)으로 안전하게 변환하고, <code>&lt;br&gt;</code>만 예외 허용하며, 위험 링크 스킴(<code>javascript:</code> 등)을 차단하고, 표마다 <code>.table-wrapper</code>와 모바일 카드용 <code>data-label</code>을 자동 부착합니다. 또한 <code>**</code> 짝 불일치나 <code>\[</code> 잔재를 잡아냅니다.</li>
-            <li><strong><code>statement-fragment.ts</code></strong>: 성명서 <code>.body.html</code>을 <code>parse5</code> AST로 파싱해 허용 태그 11종·허용 클래스 8종·마지막 최상위 <code>closing-block</code> 구조를 강제하고, 글자수·문단·줄바꿈·소제목·요구항목·제목줄 수 가중 점수에 따라 A2 인쇄 밀도(<code>≤1400 short</code>, <code>≤2800 standard</code>, 그 외 <code>long</code>)를 자동 결정합니다.</li>
+            <li><strong><code>statement-document.ts</code></strong>: 성명서 <code>.body.html</code>을 <code>parse5</code> AST로 파싱해 허용 태그 11종·허용 클래스 8종·마지막 최상위 <code>closing-block</code> 구조를 강제하고, 글자수·문단·줄바꿈·소제목·요구항목·제목줄 수 가중 점수에 따라 A2 인쇄 밀도(<code>≤1400 short</code>, <code>≤2800 standard</code>, 그 외 <code>long</code>)를 자동 결정합니다.</li>
           </ul>
 
           <h3>7.6 조합 규약 체계 및 다회차 심의 스튜디오 (<code>bylaws.ts</code>, <code>bylaws-law.ts</code>, <code>bylaws-revision.ts</code>)</h3>
@@ -2370,7 +2370,7 @@
                   <th scope="row">Storage</th>
                   <td data-label="파일 경로"><code>src/storage/content-source.ts</code></td>
                   <td data-label="요약"><code>_source/</code> 파일시스템 로더 어댑터</td>
-                  <td data-label="주요 심볼"><code>ContentSource</code>, <code>FileSystemContentSource</code>, <code>validateSourceTree()</code>, <code>loadContentGraph()</code></td>
+                  <td data-label="주요 심볼"><code>ContentSource</code>, <code>FileSystemContentSource</code>, <code>loadContentGraph()</code></td>
                   <td data-label="수정 시점">콘텐츠 소스 파일 로딩 방식 변경 또는 원격/DB 소스 확장 시</td>
                 </tr>
                 <tr>
@@ -2521,8 +2521,8 @@
                   <td data-label="수정 시점">회의록 표·목차·링크 렌더링 및 문법 잔재 검사 수정 시</td>
                 </tr>
                 <tr>
-                  <th scope="row">Site</th>
-                  <td data-label="파일 경로"><code>src/site/statement-fragment.ts</code></td>
+                  <th scope="row">Domain</th>
+                  <td data-label="파일 경로"><code>src/domain/statement-document.ts</code></td>
                   <td data-label="요약">성명서 AST 검증 &amp; 밀도 계산</td>
                   <td data-label="주요 심볼"><code>analyzeStatementFragment()</code>, <code>selectPrintDensity()</code></td>
                   <td data-label="수정 시점">성명서 허용 태그/클래스 또는 A2 인쇄 밀도 기준 변경 시</td>

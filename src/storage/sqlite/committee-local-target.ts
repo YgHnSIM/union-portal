@@ -14,6 +14,7 @@ import {
   summarizeOrganQuorum,
   type CommitteeRosterSyncPayload,
 } from '../../domain/organ-governance.js';
+import { bytesToHex } from '../../domain/sync-auth.js';
 import type {
   CommitteeRosterSyncResult,
   CommitteeRosterTarget,
@@ -30,10 +31,6 @@ const DEFAULT_COMMITTEE_MIGRATIONS_DIR = path.resolve(
 );
 
 const encoder = new TextEncoder();
-
-function bytesToHex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 async function hashCommitteePin(pin: string): Promise<{ hashHex: string; saltHex: string }> {
   const saltBytes = webcrypto.getRandomValues(new Uint8Array(16));
@@ -104,8 +101,13 @@ async function applyCommitteeMigrationsOrBootstrap(
       display_name TEXT,
       unit_code TEXT NOT NULL,
       seat_type TEXT NOT NULL DEFAULT 'voting',
+      sync_source TEXT NOT NULL DEFAULT 'manual',
       pin_hash TEXT NOT NULL,
       pin_salt TEXT NOT NULL,
+      failed_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT,
+      recovery_hash TEXT,
+      recovery_salt TEXT,
       is_active INTEGER NOT NULL DEFAULT 1,
       is_admin INTEGER NOT NULL DEFAULT 0,
       sort_order INTEGER NOT NULL DEFAULT 100,
@@ -136,6 +138,25 @@ async function applyCommitteeMigrationsOrBootstrap(
     await client.execute(
       "ALTER TABLE committee_members ADD COLUMN seat_type TEXT NOT NULL DEFAULT 'voting';",
     );
+  }
+  if (!cols.has('sync_source')) {
+    await client.execute(
+      "ALTER TABLE committee_members ADD COLUMN sync_source TEXT NOT NULL DEFAULT 'manual';",
+    );
+  }
+  if (!cols.has('failed_attempts')) {
+    await client.execute(
+      'ALTER TABLE committee_members ADD COLUMN failed_attempts INTEGER NOT NULL DEFAULT 0;',
+    );
+  }
+  if (!cols.has('locked_until')) {
+    await client.execute('ALTER TABLE committee_members ADD COLUMN locked_until TEXT;');
+  }
+  if (!cols.has('recovery_hash')) {
+    await client.execute('ALTER TABLE committee_members ADD COLUMN recovery_hash TEXT;');
+  }
+  if (!cols.has('recovery_salt')) {
+    await client.execute('ALTER TABLE committee_members ADD COLUMN recovery_salt TEXT;');
   }
   if (!cols.has('is_admin')) {
     await client.execute(
@@ -199,7 +220,7 @@ export class LocalSqliteCommitteeRosterTarget implements CommitteeRosterTarget {
         if (existingIds.has(seat.memberId)) {
           await client.execute({
             sql: `UPDATE committee_members
-                  SET role_title = ?, display_name = ?, unit_code = ?, seat_type = ?, is_admin = ?, sort_order = ?, is_active = 1, updated_at = ?
+                  SET role_title = ?, display_name = ?, unit_code = ?, seat_type = ?, sync_source = 'union_db', is_admin = ?, sort_order = ?, is_active = 1, updated_at = ?
                   WHERE id = ?`,
             args: [
               seat.roleTitle,
@@ -217,8 +238,8 @@ export class LocalSqliteCommitteeRosterTarget implements CommitteeRosterTarget {
           const { hashHex, saltHex } = await hashCommitteePin(defaultPin);
           await client.execute({
             sql: `INSERT INTO committee_members
-                    (id, role_title, display_name, unit_code, seat_type, pin_hash, pin_salt, is_active, is_admin, sort_order, created_at, updated_at)
-                  VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+                    (id, role_title, display_name, unit_code, seat_type, sync_source, pin_hash, pin_salt, failed_attempts, locked_until, is_active, is_admin, sort_order, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, 'union_db', ?, ?, 0, NULL, 1, ?, ?, ?, ?)`,
             args: [
               seat.memberId,
               seat.roleTitle,

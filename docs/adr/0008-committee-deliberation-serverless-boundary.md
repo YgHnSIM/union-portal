@@ -16,5 +16,5 @@ status: accepted
 
 - 클라우드 DB(`D1`)에는 전화번호·생년월일·이메일·주소 등 개인 연락처·신상 PII를 단 1바이트도 저장하지 않고 직책명(및 선택적 공적 표시명)과 단방향 해시 PIN만 보관한다.
 - 표결은 재적 운영위원 과반수 찬성(`찬성 ≥ ⌊재적/2⌋ + 1`) + 마감 확정(전원 투표 완료 또는 마감시한 도래·수동 마감 확정) 기준을 따르며, 안건별 공개 수준(`비공개 무기명`[기본] / `종료 후 기명 공개` / `실시간 기명 공개`)을 보장하기 위해 참여 기록(`vote_participations`)과 투표지(`vote_ballots`)를 물리적으로 분리한다.
-- 서버 API와 `@media print` 스타일시트는 `status === 'approved'`가 아닐 때 정식 문서 조판 렌더링과 위원장 직인 원본 접근을 `403 Forbidden`으로 차단하며, `[표결 시작(본문 잠금)]` 시점에 문서 유형별 필수 메타데이터와 성명서 AST 규격(`src/site/statement-fragment.ts`)을 사전 검증(Pre-Vote Gate)한다.
+- 서버 API와 `@media print` 스타일시트는 `status === 'approved'`가 아닐 때 정식 문서 조판 렌더링과 위원장 직인 원본 접근을 `403 Forbidden`으로 차단하며, `[표결 시작(본문 잠금)]` 시점에 문서 유형별 필수 메타데이터와 성명서 AST 규격(`src/domain/statement-document.ts`)을 사전 검증(Pre-Vote Gate)한다.
 - 최종 가결된 본문은 영구 동결되며(오탈자 수정이 필요하면 개정판 재상정·재표결 절차를 거침), 가결 산출물만 파일 계약으로 `union-portal`의 `_source/statement/` 및 `_source/mom/`에 반입해 공개 포털의 Zero-PII 게이트([ADR-0006](./0006-public-projection-and-ci-privacy-gate.md))를 그대로 통과시킨다.

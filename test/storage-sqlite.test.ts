@@ -386,14 +386,21 @@ test('Model B 기관 거버넌스(0002), role_scope 정비, 1인1좌석, 배석 
 
     const cConn3 = await openSqliteConnection(committeeDbPath);
     try {
-      const m1 = await cConn3.client.execute("SELECT pin_hash, pin_salt, is_admin FROM committee_members WHERE id = 'M-9001'");
+      const m1 = await cConn3.client.execute(
+        "SELECT pin_hash, pin_salt, is_admin, sync_source, failed_attempts, locked_until FROM committee_members WHERE id = 'M-9001'",
+      );
       assert.equal(m1.rows[0]?.pin_hash, 'custom_pin_hash');
       assert.equal(m1.rows[0]?.pin_salt, 'custom_pin_salt');
       assert.equal(Number(m1.rows[0]?.is_admin), 1);
-      const m2 = await cConn3.client.execute("SELECT role_title FROM committee_members WHERE id = 'M-9002'");
+      assert.equal(m1.rows[0]?.sync_source, 'union_db');
+      assert.equal(Number(m1.rows[0]?.failed_attempts), 0);
+      assert.equal(m1.rows[0]?.locked_until, null);
+      const m2 = await cConn3.client.execute("SELECT role_title, sync_source FROM committee_members WHERE id = 'M-9002'");
       assert.equal(m2.rows[0]?.role_title, '사무총장');
-      const leg = await cConn3.client.execute("SELECT is_active FROM committee_members WHERE id = 'mem_legacy'");
+      assert.equal(m2.rows[0]?.sync_source, 'union_db');
+      const leg = await cConn3.client.execute("SELECT is_active, sync_source FROM committee_members WHERE id = 'mem_legacy'");
       assert.equal(Number(leg.rows[0]?.is_active), 0);
+      assert.equal(leg.rows[0]?.sync_source, 'manual');
     } finally {
       cConn3.close();
     }

@@ -11,7 +11,7 @@
 | 배치 방식 | 장점 | 주의점 / 격리 조건 | 권장 여부 |
 | :--- | :--- | :--- | :---: |
 | **A. 별도 비공개 저장소 독립 폴더**<br>(예: `C:\union-committee`) | • 공개 저장소인 `union-portal`과 보안 경계·배포 파이프라인(Cloudflare Pages)이 물리적으로 분리됨<br>• 내부 공문 조판 템플릿·설정 파일·도메인 주소가 공개 Git 이력에 남지 않음<br>• `union-portal`의 `check:ci`·`audit:privacy` 영향 제로 | • 성명서 반입 시 다운로드 패키지(`*.body.html` + `catalog.json` 조각)를 `union-portal`로 복사(Phase 2에서 CLI 연동 가능)<br>• 공통 디자인 토큰·성명서 AST 규칙은 초기 복제 후 계약 테스트로 동기화 | **권장** |
-| **B. `union-portal` 하위 워크스페이스**<br>(예: `apps/committee/`) | • 단일 저장소에서 `src/site/statement-fragment.ts`와 `DESIGN.md` 토큰을 직접 참조 가능 | • 현재 `union-portal`이 공개 저장소라면 운영위 도구 코드·내부 양식이 함께 노출될 수 있음<br>• `.github/workflows/pages.yml`·`tsconfig.json`·`.gitignore`·`pre-push` 훅 분기 필요 | 대안 (저장소 비공개·별도 브랜치 전제 시) |
+| **B. `union-portal` 하위 워크스페이스**<br>(예: `apps/committee/`) | • 단일 저장소에서 `src/domain/statement-document.ts`와 `DESIGN.md` 토큰을 직접 참조 가능 | • 현재 `union-portal`이 공개 저장소라면 운영위 도구 코드·내부 양식이 함께 노출될 수 있음<br>• `.github/workflows/pages.yml`·`tsconfig.json`·`.gitignore`·`pre-push` 훅 분기 필요 | 대안 (저장소 비공개·별도 브랜치 전제 시) |
 
 ---
 
@@ -41,7 +41,7 @@ union-committee/
 │  │  ├─ diff.ts                   # 블록/어절 단위 한국어 Diff
 │  │  ├─ doc-number.ts             # 물류노조 제YYYY-NN호 포맷·채번 규칙
 │  │  ├─ pre-vote-check.ts         # 표결 개시 전 문서 유형별 필수 항목 검증
-│  │  └─ statement-bridge.ts       # union-portal statement-fragment 호환 변환·검증
+│  │  └─ statement-bridge.ts       # union-portal statement-document 호환 변환·검증
 │  ├─ storage/                     # 추상 인터페이스 및 어댑터
 │  │  ├─ repositories.ts           # DeliberationRepositories 포트
 │  │  ├─ blob-storage.ts           # AttachmentBlobStorage 포트
@@ -100,7 +100,7 @@ union-committee/
 
 * **작업**:
   * `0001_initial_schema.sql`: 9개 핵심 테이블 + `app_settings` + `doc_no_sequences` 마이그레이션 작성.
-  * `quorum.ts`(재적 과반 계산, 과반 도달 대기, 전원 완료/마감시한 판정), `diff.ts`(블록·어절 한국어 Diff), `doc-number.ts`(`물류노조 제YYYY-NN호`), `pre-vote-check.ts`(공문/성명서/자유안건 표결 전 필수 검증), `statement-bridge.ts`(`src/site/statement-fragment.ts` 허용 태그·클래스 호환 검증기) 구현.
+  * `quorum.ts`(재적 과반 계산, 과반 도달 대기, 전원 완료/마감시한 판정), `diff.ts`(블록·어절 한국어 Diff), `doc-number.ts`(`물류노조 제YYYY-NN호`), `pre-vote-check.ts`(공문/성명서/자유안건 표결 전 필수 검증), `statement-bridge.ts`(`src/domain/statement-document.ts` 허용 태그·클래스 호환 검증기) 구현.
 * **완료 기준(DoD)**: `test/domain.test.ts`에서 정족수 경계값(재적 5/6/7/8명), Pre-Vote 누락 차단, 성명서 AST 위반 차단, 한국어 Diff, 채번 포맷이 100% 통과하고 `src/domain/` 내 외부 I/O import가 0건임.
 
 ### Milestone 2 — 저장소 어댑터, 암호화 인증 & 백엔드 API (`src/storage/`, `src/services/`, `functions/api/`)

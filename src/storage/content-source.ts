@@ -527,14 +527,6 @@ export class InMemoryContentSource implements ContentSource {
   }
 }
 
-export function validateSourceTree(projectRoot: string): {
-  success: boolean;
-  data?: ContentGraph;
-  errors: string[];
-} {
-  return new FileSystemContentSource(projectRoot).validate();
-}
-
 export function loadContentGraph(projectRoot: string): ContentGraph {
   return new FileSystemContentSource(projectRoot).load();
 }

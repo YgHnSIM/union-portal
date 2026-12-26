@@ -523,16 +523,16 @@ SQLite 정본 데이터베이스는 `src/storage/sqlite/schema.ts`에 Drizzle OR
 4. **`document_ledger_links.json`**: 문서 ID와 거래번호(`tx_id`) 연결 목록. (단, 실제 사이트 빌드 시 `internal_only` 문서에 연결된 링크는 공개하지 않습니다.)
 5. **`privacy_hashes.json`**: 모든 조합원·외부인 성명, 금칙어, `exact` 별칭, 전화번호(하이픈 제거 숫자 버전 포함), 이메일을 `PRIVACY_HMAC_SALT`로 HMAC-SHA256 해싱한 지문 목록과, 스캔에 필요한 한글 이름 글자 길이 배열(`hangulLengths`, 예: `[2, 3, 4]`), 다어절 구문 존재 여부(`phraseTokens`)만 저장합니다. 원문 이름이나 전화번호는 1바이트도 들어있지 않습니다.
 
-### 7.5 자료실 콘텐츠 그래프 v3 및 문서 렌더러 (`content-graph.ts`, `content-source.ts`, `mom-renderer.ts`, `statement-fragment.ts`)
+### 7.5 자료실 콘텐츠 그래프 v3 및 문서 렌더러 (`content-graph.ts`, `content-source.ts`, `mom-renderer.ts`, `statement-document.ts`)
 
 1. **콘텐츠 소스 어댑터 & 순수 그래프 빌더 (`src/storage/content-source.ts`, `src/domain/content-graph.ts`)**:
-   - 파일시스템 I/O는 `src/storage/content-source.ts`(`ContentSource`, `FileSystemContentSource`, `loadContentGraph`, `validateSourceTree`)가 전담하여 `_source/topics.json`, `sources.json`, `catalog.json`, `_source/mom/*.md`, `_source/schemas/*.schema.json` 스냅샷을 읽습니다.
+   - 파일시스템 I/O는 `src/storage/content-source.ts`(`ContentSource`, `FileSystemContentSource`, `loadContentGraph`)가 전담하여 `_source/topics.json`, `sources.json`, `catalog.json`, `_source/mom/*.md`, `_source/schemas/*.schema.json` 스냅샷을 읽습니다.
    - 도메인의 `buildContentGraphFromSnapshot()`은 외부 I/O 없이 스냅샷만 받아 `Ajv` 엄격 검증(`strict: true`, JSON Schema Draft 2020-12)과 ID 접두사 일치(`mom:...`, `statement:...`), 안전한 POSIX 상대 `.html` 경로(`validateRoute`), 날짜 논리(`modifiedOn >= publishedOn`, `reviewedOn >= publishedOn`), 주제/출처/관련문서 상호 참조 및 실제 본문·`socialImage` 존재 여부를 순수 함수로 검증합니다.
 2. **운영위원회 회의록 렌더러 (`mom-renderer.ts`)**:
    - `markdown-it`을 `html: false`(원시 HTML 태그 차단) 모드로 안전하게 실행하되, 표 안의 줄바꿈용 `<br>`만 예외 허용합니다.
    - 링크 URL에서 `javascript:` 등 위험 스킴을 차단하고(`sanitizeLinkUrl`), 모든 표를 `<div class="table-wrapper" tabindex="0" role="region">`로 감싸며, 각 `<td>`에 열 머리글 이름(`data-label`)을 자동으로 붙여 모바일 카드형 표가 작동하도록 만듭니다.
    - 또한 렌더링 전후로 `**` 짝이 맞지 않거나 `\[` 이스케이프 문자가 화면에 노출될 수 있는 잔재를 찾아내는 `findMarkdownSyntaxResidues()`를 제공합니다.
-3. **성명서 조각 검증기 및 인쇄 밀도 계산기 (`statement-fragment.ts`)**:
+3. **성명서 조각 검증기 및 인쇄 밀도 계산기 (`src/domain/statement-document.ts`)**:
    - `_source/statement/*.body.html`은 통 HTML 페이지가 아니라 본문 조각(Fragment)으로 작성합니다.
    - `parse5` AST 파서가 허용된 태그 11종(`section`, `h2`, `p`, `div`, `ol`, `ul`, `li`, `strong`, `em`, `br`, `a`)과 허용된 클래스 8종(`intro-section`, `section-title`, `body-text`, `no-indent`, `demands`, `closing-block`, `closing-highlight`, `closing-text`)만 썼는지, 맨 마지막 최상위 요소가 정확히 `closing-block`인지 엄격히 검사합니다.
    - `selectPrintDensity()`는 글자 수, 문단 수, 줄바꿈, 소제목 수, 요구사항 항목 수, 제목 줄 수를 가중 합산하여 점수가 `1400 이하`면 `short`, `2800 이하`면 `standard`, 초과면 `long` 밀도 클래스를 부여해 **A2 대자보 한 장에 딱 맞게** 글자 크기와 다단 간격을 자동 조절합니다.
@@ -618,7 +618,7 @@ SQLite 정본 데이터베이스는 `src/storage/sqlite/schema.ts`에 Drizzle OR
 | :--- | :--- | :--- | :--- |
 | `src/storage/repositories.ts` | DB 구현 기술로부터 도메인/서비스를 분리하는 인터페이스 | `UnitsRepository`, `AccountsRepository`, `PeopleRepository`, `PrivacyRepository`, `LedgerRepository`, `DocumentLinksRepository`, `SyncMetadataRepository`, `UnionRepositories` | 새 데이터 조회/저장 메서드를 추가하거나 추후 PostgreSQL로 전환할 때 |
 | `src/storage/blob-storage.ts` | 증빙 파일 저장소 추상화 및 경로 탈출 보안 차단 | `BlobStorage`, `normalizeBlobKey()`, `LocalFileStorage` (`put`, `get`, `exists`, `delete`, `list`) | 파일 키 보안 규칙 변경 또는 추후 클라우드 S3/R2 어댑터 추가 시 |
-| `src/storage/content-source.ts` | `_source/` 파일시스템 로더 및 `ContentSource` 어댑터 | `ContentSource`, `FileSystemContentSource`, `validateSourceTree()`, `loadContentGraph()` | 원격/DB 기반 콘텐츠 소스로 확장할 때 |
+| `src/storage/content-source.ts` | `_source/` 파일시스템 로더 및 `ContentSource` 어댑터 | `ContentSource`, `FileSystemContentSource`, `loadContentGraph()` | 원격/DB 기반 콘텐츠 소스로 확장할 때 |
 | `src/storage/privacy-salt.ts` | `.env` / 환경변수 `PRIVACY_HMAC_SALT` 읽기(읽기전용) 및 생성 | `readConfiguredPrivacySalt()`, `ensureLocalPrivacySalt()` | 솔트 로딩·생성 정책을 변경할 때 |
 | `src/storage/sqlite/schema.ts` | Drizzle ORM SQLite 테이블 13개 및 CHECK 제약 정의 | `units`, `accounts`, `people`, `memberProfiles`, `externalProfiles`, `ledgerEntries`, `membershipEvents`, `memberDocuments`, `personAliases`, `personRoles`, `stripTokens`, `privacyRules`, `ledgerPersonLinks`, `documentLedgerLinks`, `syncMetadata` | DB 테이블 구조·컬럼·제약조건 변경 시 (`drizzle/*.sql`과 함께 수정) |
 | `src/storage/sqlite/client.ts` | LibSQL SQLite 연결 오픈 및 PRAGMA 설정 | `openSqliteConnection()` (`foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout=5000`) | DB 연결 옵션 조정 시 |
@@ -650,7 +650,7 @@ SQLite 정본 데이터베이스는 `src/storage/sqlite/schema.ts`에 Drizzle OR
 | `src/site/build-site.ts` | 정적 포털 `_site/` 전체 빌드 오케스트레이터 | `buildSite()` (4축 IA 빌더 조합 + `sitemap.xml`·`robots.txt`·`.nojekyll` 생성) | 전체 빌드 파이프라인 순서·출력 구조 조정 시 |
 | `src/site/validate-site.ts` | 로컬 & CI 겸용 HTML/링크/산술/Dual-Zone 개인정보 검증 게이트 | `validateSite()`, `inspectHtmlAst()`, `checkTextPrivacy()`, `allowedOfficialsForDoc()` | 배포 전 차단 조건 추가 또는 허용 구역 정책 수정 시 |
 | `src/site/mom-renderer.ts` | 회의록 Markdown → 안전 HTML, 목차(TOC), 잔재 검사기 | `renderMomMarkdown()`, `findMarkdownSyntaxResidues()`, `sanitizeLinkUrl()` | 회의록 마크다운 렌더링 규칙이나 잔재 검사 규칙 수정 시 |
-| `src/site/statement-fragment.ts` | 성명서 본문 AST 화이트리스트 검증 및 A2 인쇄 밀도 선택 | `analyzeStatementFragment()`, `inspectStatementFragment()`, `selectPrintDensity()` | 성명서 허용 HTML 태그/클래스 추가 또는 `short`/`standard`/`long` 임계치 조정 시 |
+| `src/domain/statement-document.ts` | 성명서 본문 AST 화이트리스트 검증 및 A2 인쇄 밀도 선택 | `analyzeStatementFragment()`, `inspectStatementFragment()`, `selectPrintDensity()` | 성명서 허용 HTML 태그/클래스 추가 또는 `short`/`standard`/`long` 임계치 조정 시 |
 | `src/site/svg-charts.ts` | 외부 의존 없는 접근성 준수 인라인 SVG 차트 엔진 | `renderMonthlyFlowSvg()`, `renderActivityBarsSvg()`, `renderUnitComparisonSvg()`, `allocateWaffleCells()`, `CHART_PALETTE_CSS`, `CHART_PALETTE_HEX` | 연간 보고서·조합원 통계·내부 보고서 SVG 차트 디자인 수정 시 |
 | `src/site/bylaws.ts` | `bylaws.md` 파서, `규약 한눈에 보기` & `규약 전문` 빌더 | `parseBylawsMarkdown()`, `loadBylawsDocument()`, `buildBylawsGuideHtml()`, `buildBylawsFullHtml()`, `BYLAW_TOPIC_GROUPS` | 규약 파싱 규칙, 거버넌스 SVG 도식, 주제 분류 수정 시 |
 | `src/site/bylaws-law.ts` | 미등재 `노조법 비교 분석` (`bylaws-law.html`) 빌더 | `loadBylawsLawDocument()`, `buildBylawsLawHtml()`, `SEVERITY_META`, `LAW_TOPIC_META` | 법령 비교 진단 등급/주제/레이아웃 변경 시 |

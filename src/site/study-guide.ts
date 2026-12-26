@@ -24,7 +24,6 @@ import { writeOutFile } from './site-context.js';
 
 export interface BuildStudyGuidesResult {
   pagesWritten: number;
-  publicSitemapRoutes: string[];
   guides: StudyGuideSourceItem[];
 }
 
@@ -368,7 +367,6 @@ export function buildStudyGuidePages(
   preloadedGuides?: StudyGuideSourceItem[],
 ): BuildStudyGuidesResult {
   const guides = preloadedGuides ?? loadStudyGuides(path.resolve(projectRoot), graph);
-  const publicSitemapRoutes: string[] = [];
 
   for (const item of guides) {
     const parentDoc = graph.documentsById.get(item.manifest.parentKnowledgeId);
@@ -381,16 +379,10 @@ export function buildStudyGuidePages(
       baseUrl,
     });
     writeOutFile(outDir, item.manifest.route, html);
-
-    const robots = (item.manifest.robots ?? '').toLowerCase();
-    if (!robots.includes('noindex') && parentDoc?.workflow.visibility !== 'unlisted') {
-      publicSitemapRoutes.push(item.manifest.route);
-    }
   }
 
   return {
     pagesWritten: guides.length,
-    publicSitemapRoutes,
     guides,
   };
 }

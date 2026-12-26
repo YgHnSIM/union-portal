@@ -10,10 +10,7 @@ import {
   validateLedgerRecords,
 } from '../src/domain/accounting.js';
 import type { ContentGraph } from '../src/domain/content-graph.js';
-import {
-  parseYamlFrontmatter,
-  serializeYamlFrontmatter,
-} from '../src/domain/frontmatter.js';
+import { parseYamlFrontmatter } from '../src/domain/frontmatter.js';
 import {
   classifyGovernanceRoles,
   DEFAULT_STATUTORY_ORGANS,
@@ -1000,12 +997,4 @@ test('공통 frontmatter.ts는 필수/선택 모드·매핑 검증·중복 키 �
       }),
     /YAML parse error/,
   );
-
-  const md = serializeYamlFrontmatter({ id: 'doc:1', title: '테스트' }, '\n# 본문');
-  const roundTrip = parseYamlFrontmatter<{ id: string; title: string }>(md, {
-    required: true,
-    stripLeadingBlankLine: true,
-  });
-  assert.deepEqual(roundTrip.frontmatter, { id: 'doc:1', title: '테스트' });
-  assert.equal(roundTrip.body, '# 본문\n');
 });
