@@ -34,18 +34,22 @@
 
   /* Editorial Semantic Accents */
   --accent-navy: light-dark(#1d3a5f, #8eb6e8);
+  --accent-navy-ink: light-dark(#ffffff, #111924);
   --accent-navy-soft: light-dark(#edf2f8, #1c2838);
   --accent-navy-border: light-dark(#bfd0e6, #2f4766);
 
   --accent-terra: light-dark(#a9442a, #e88f75);
+  --accent-terra-ink: light-dark(#ffffff, #23110c);
   --accent-terra-soft: light-dark(#fdf1ed, #34211b);
   --accent-terra-border: light-dark(#edc7bc, #61392d);
 
   --accent-sage: light-dark(#275948, #7cc7ad);
+  --accent-sage-ink: light-dark(#ffffff, #0e1d17);
   --accent-sage-soft: light-dark(#eef6f3, #1a2d26);
   --accent-sage-border: light-dark(#bddbd0, #2e5346);
 
   --accent-amber: light-dark(#8f5b14, #e5b769);
+  --accent-amber-ink: light-dark(#ffffff, #21180a);
   --accent-amber-soft: light-dark(#fcf6ea, #312718);
   --accent-amber-border: light-dark(#e8d3ab, #5a4626);
 
@@ -128,7 +132,7 @@ a:hover { color: var(--accent-terra); }
   left: 16px;
   z-index: 200;
   background: var(--accent-navy);
-  color: #fff;
+  color: var(--accent-navy-ink);
   padding: 8px 14px;
   border-radius: var(--radius-sm);
   font-weight: 600;

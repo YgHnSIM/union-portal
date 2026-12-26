@@ -15,8 +15,8 @@
     }
 
     .video-panel {
-      border: 1px solid #111111;
-      background: #FFFFFF;
+      border: 1px solid var(--color-rule-ui);
+      background: var(--color-sheet);
     }
 
     .video-frame {
@@ -27,7 +27,7 @@
     }
 
     .video-panel-body {
-      border-top: 1px solid #111111;
+      border-top: 1px solid var(--color-rule);
       padding: 16px;
     }
 
@@ -49,7 +49,7 @@
     .timeline-copy strong,
     .slide-card strong,
     .check-card strong {
-      color: #111111;
+      color: var(--color-ink);
       display: block;
       line-height: 1.35;
       margin: 0 0 8px;
@@ -65,7 +65,7 @@
     .timeline-copy span,
     .slide-card p,
     .check-card p {
-      color: #333333;
+      color: var(--color-ink-2);
       font-size: calc(14px * var(--font-scale));
       line-height: 1.6;
       margin: 0;
@@ -73,7 +73,7 @@
     }
 
     .matrix-grid {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       margin: 24px 0;
@@ -85,7 +85,7 @@
     }
 
     .matrix-card + .matrix-card {
-      border-left: 1px solid #D9D9D9;
+      border-left: 1px solid var(--color-rule);
     }
 
     .matrix-card strong {
@@ -93,7 +93,7 @@
     }
 
     .logic-flow {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       display: grid;
       grid-template-columns: 1fr 48px 1fr 48px 1fr;
       margin: 24px 0;
@@ -106,8 +106,8 @@
 
     .logic-arrow {
       align-items: center;
-      border-left: 1px solid #D9D9D9;
-      border-right: 1px solid #D9D9D9;
+      border-left: 1px solid var(--color-rule);
+      border-right: 1px solid var(--color-rule);
       color: var(--color-knowledge, #A33A00);
       display: flex;
       font-size: calc(28px * var(--font-scale));
@@ -116,7 +116,7 @@
     }
 
     .logic-step strong {
-      color: #111111;
+      color: var(--color-ink);
       display: block;
       font-size: calc(19px * var(--font-scale));
       line-height: 1.35;
@@ -125,7 +125,7 @@
     }
 
     .logic-step p {
-      color: #333333;
+      color: var(--color-ink-2);
       font-size: calc(14px * var(--font-scale));
       line-height: 1.65;
       margin: 0;
@@ -133,14 +133,14 @@
     }
 
     .timeline-list {
-      border-top: 1px solid #111111;
+      border-top: 1px solid var(--color-rule-strong);
       list-style: none;
       margin: 24px 0 0;
       padding: 0;
     }
 
     .timeline-list li {
-      border-bottom: 1px solid #D9D9D9;
+      border-bottom: 1px solid var(--color-rule);
       display: grid;
       gap: 18px;
       grid-template-columns: 112px minmax(0, 1fr);
@@ -152,7 +152,7 @@
     }
 
     .slide-grid {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       border-bottom: 0;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -160,12 +160,12 @@
     }
 
     .slide-card {
-      border-bottom: 1px solid #111111;
+      border-bottom: 1px solid var(--color-rule-ui);
       padding: 18px;
     }
 
     .slide-card:nth-child(odd) {
-      border-right: 1px solid #D9D9D9;
+      border-right: 1px solid var(--color-rule);
     }
 
     .slide-card strong {
@@ -173,7 +173,7 @@
     }
 
     .check-grid {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       margin: 24px 0;
@@ -184,7 +184,7 @@
     }
 
     .check-card + .check-card {
-      border-left: 1px solid #D9D9D9;
+      border-left: 1px solid var(--color-rule);
     }
 
     @media (max-width: 720px) {
@@ -230,11 +230,11 @@
       .matrix-card + .matrix-card,
       .check-card + .check-card {
         border-left: 0;
-        border-top: 1px solid #D9D9D9;
+        border-top: 1px solid var(--color-rule);
       }
 
       .logic-arrow {
-        border-bottom: 1px solid #D9D9D9;
+        border-bottom: 1px solid var(--color-rule);
         border-left: 0;
         border-right: 0;
         min-height: 44px;

@@ -1743,6 +1743,40 @@
     :root,
     body {
       color-scheme: only light;
+      --color-canvas: var(--stone-canvas-light);
+      --color-sheet: var(--stone-sheet-light);
+      --color-well: var(--stone-well-light);
+      --color-hover: var(--stone-hover-light);
+      --color-ink: var(--ink-strong-light);
+      --color-ink-2: var(--ink-body-light);
+      --color-muted: var(--ink-muted-light);
+      --color-rule: var(--rule-hair-light);
+      --color-rule-ui: var(--rule-ui-light);
+      --color-rule-strong: var(--rule-bar-light);
+      --color-header-bg: var(--header-bg-light);
+      --color-thead-bg: var(--thead-bg-light);
+      --color-thead-ink: var(--thead-ink-light);
+      --color-thead-rule: rgba(11, 5, 26, 0.12);
+      --brand-emblem-blue: var(--brand-emblem-blue-light);
+      --brand-emblem-ink: var(--brand-emblem-ink-light);
+      --brand-emblem-box: var(--brand-emblem-box-light);
+      --color-logo: var(--sig-logo-light);
+      --color-logo-soft: var(--sig-logo-soft-light);
+      --color-logo-soft-ink: var(--sig-logo-soft-ink-light);
+      --color-accent: var(--sig-cobalt-light);
+      --color-accent-ink: var(--sig-cobalt-ink-light);
+      --color-accent-soft: var(--sig-cobalt-soft-light);
+      --color-accent-soft-ink: var(--sig-cobalt-soft-ink-light);
+      --color-knowledge: var(--sig-cobalt-light);
+      --color-income: var(--sig-income-light);
+      --color-income-soft: var(--sig-income-soft-light);
+      --color-expense: var(--sig-expense-light);
+      --color-expense-soft: var(--sig-expense-soft-light);
+      --color-grant: var(--sig-grant-light);
+      --color-grant-soft: var(--sig-grant-soft-light);
+      --color-adj-bg: var(--sig-adj-bg-light);
+      --color-subtot-bg: var(--sig-subtot-bg-light);
+      --color-tot-bg: var(--sig-tot-bg-light);
     }
 
     .site-header, .toolbar, .pager-bar, .site-footer, .no-print,

@@ -463,7 +463,7 @@
 
   .law-priority-badge[data-priority="P1"] {
     background-color: var(--color-expense);
-    color: #ffffff;
+    color: var(--color-sheet);
   }
 
   .law-tft-basis {
@@ -1112,12 +1112,12 @@
 
   .rev-priority-badge[data-priority="P1"] {
     background-color: var(--color-expense);
-    color: #ffffff;
+    color: var(--color-sheet);
   }
 
   .rev-priority-badge[data-priority="P2"] {
     background-color: var(--color-grant);
-    color: #ffffff;
+    color: var(--color-sheet);
   }
 
   .rev-wave-badge {

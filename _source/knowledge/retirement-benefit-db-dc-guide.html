@@ -8,7 +8,7 @@
 <!-- page-style:start -->
 <style>
     .insight-grid {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       border-bottom: 0;
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -16,13 +16,13 @@
     }
 
     .insight-card {
-      border-bottom: 1px solid #111111;
-      color: #222222;
+      border-bottom: 1px solid var(--color-rule-ui);
+      color: var(--color-ink-2);
       padding: 18px;
     }
 
     .insight-card:nth-child(odd) {
-      border-right: 1px solid #D9D9D9;
+      border-right: 1px solid var(--color-rule);
     }
 
     .insight-label,
@@ -42,7 +42,7 @@
     .insight-card strong,
     .flow-step strong,
     .chapter-copy strong {
-      color: #111111;
+      color: var(--color-ink);
       display: block;
       line-height: 1.35;
       word-break: keep-all;
@@ -56,14 +56,14 @@
     .insight-card p,
     .flow-step p,
     .chapter-copy span {
-      color: #333333;
+      color: var(--color-ink-2);
       line-height: 1.65;
       margin: 0;
       word-break: keep-all;
     }
 
     .double-cut-flow {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       display: grid;
       grid-template-columns: 1fr 48px 1fr 48px 1fr;
       margin: 24px 0;
@@ -75,8 +75,8 @@
 
     .flow-arrow {
       align-items: center;
-      border-left: 1px solid #D9D9D9;
-      border-right: 1px solid #D9D9D9;
+      border-left: 1px solid var(--color-rule);
+      border-right: 1px solid var(--color-rule);
       color: var(--color-knowledge, #A33A00);
       display: flex;
       font-size: calc(28px * var(--font-scale));
@@ -92,28 +92,28 @@
 
     .post-table th,
     .post-table td {
-      border: 1px solid #111111;
-      color: #222222;
+      border: 1px solid var(--color-rule-ui);
+      color: var(--color-ink-2);
       padding: 10px 12px;
       text-align: left;
       vertical-align: top;
     }
 
     .post-table th {
-      color: #111111;
+      color: var(--color-ink);
       font-weight: 700;
     }
 
     .formula-list {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       list-style: none;
       margin: 18px 0 24px;
       padding: 0;
     }
 
     .formula-list li {
-      border-bottom: 1px solid #D9D9D9;
-      color: #222222;
+      border-bottom: 1px solid var(--color-rule);
+      color: var(--color-ink-2);
       font-size: calc(15px * var(--font-scale));
       line-height: 1.6;
       padding: 12px 14px;
@@ -124,14 +124,14 @@
     }
 
     .chapter-list {
-      border-top: 1px solid #111111;
+      border-top: 1px solid var(--color-rule-strong);
       list-style: none;
       margin: 24px 0 0;
       padding: 0;
     }
 
     .chapter-list li {
-      border-bottom: 1px solid #D9D9D9;
+      border-bottom: 1px solid var(--color-rule);
       display: grid;
       gap: 18px;
       grid-template-columns: 104px minmax(0, 1fr);
@@ -149,14 +149,14 @@
     }
 
     .function-map {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       display: grid;
       grid-template-columns: 1.1fr 1.4fr;
       margin: 24px 0;
     }
 
     .function-origin {
-      border-right: 1px solid #111111;
+      border-right: 1px solid var(--color-rule-ui);
       padding: 22px;
     }
 
@@ -173,7 +173,7 @@
     }
 
     .function-origin strong {
-      color: #111111;
+      color: var(--color-ink);
       display: block;
       font-size: calc(26px * var(--font-scale));
       line-height: 1.2;
@@ -190,8 +190,8 @@
     }
 
     .function-pill-list li {
-      border: 1px solid #111111;
-      color: #111111;
+      border: 1px solid var(--color-rule-ui);
+      color: var(--color-ink);
       font-size: calc(14px * var(--font-scale));
       font-weight: 700;
       line-height: 1.35;
@@ -206,7 +206,7 @@
     }
 
     .split-card {
-      border-bottom: 1px solid #D9D9D9;
+      border-bottom: 1px solid var(--color-rule);
       display: grid;
       gap: 16px;
       grid-template-columns: 92px minmax(0, 1fr);
@@ -219,8 +219,8 @@
 
     .split-year {
       align-items: center;
-      border: 1px solid #111111;
-      color: #002FA7;
+      border: 1px solid var(--color-rule-ui);
+      color: var(--color-accent);
       display: flex;
       font-size: calc(18px * var(--font-scale));
       font-weight: 700;
@@ -233,7 +233,7 @@
     .split-card strong,
     .coexist-card strong,
     .metric-card strong {
-      color: #111111;
+      color: var(--color-ink);
       display: block;
       line-height: 1.35;
       margin-bottom: 8px;
@@ -247,7 +247,7 @@
     .split-card p,
     .coexist-card p,
     .metric-card p {
-      color: #333333;
+      color: var(--color-ink-2);
       font-size: calc(14px * var(--font-scale));
       line-height: 1.6;
       margin: 0;
@@ -255,7 +255,7 @@
     }
 
     .coexistence-map {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
       margin: 24px 0;
@@ -267,7 +267,7 @@
     }
 
     .coexist-card + .coexist-card {
-      border-left: 1px solid #111111;
+      border-left: 1px solid var(--color-rule-ui);
     }
 
     .coexist-card strong {
@@ -275,15 +275,15 @@
     }
 
     .coexist-list {
-      border-top: 1px solid #D9D9D9;
+      border-top: 1px solid var(--color-rule);
       list-style: none;
       margin: 18px 0 0;
       padding: 0;
     }
 
     .coexist-list li {
-      border-bottom: 1px solid #D9D9D9;
-      color: #222222;
+      border-bottom: 1px solid var(--color-rule);
+      color: var(--color-ink-2);
       font-size: calc(14px * var(--font-scale));
       line-height: 1.55;
       padding: 10px 0;
@@ -291,7 +291,7 @@
     }
 
     .metric-strip {
-      border: 1px solid #111111;
+      border: 1px solid var(--color-rule-ui);
       display: grid;
       grid-template-columns: repeat(3, minmax(0, 1fr));
       margin: 20px 0 0;
@@ -302,11 +302,11 @@
     }
 
     .metric-card + .metric-card {
-      border-left: 1px solid #D9D9D9;
+      border-left: 1px solid var(--color-rule);
     }
 
     .metric-card strong {
-      color: #002FA7;
+      color: var(--color-accent);
       font-size: calc(26px * var(--font-scale));
     }
 
@@ -363,11 +363,11 @@
       .coexist-card + .coexist-card,
       .metric-card + .metric-card {
         border-left: 0;
-        border-top: 1px solid #111111;
+        border-top: 1px solid var(--color-rule-ui);
       }
 
       .function-origin {
-        border-bottom: 1px solid #111111;
+        border-bottom: 1px solid var(--color-rule-ui);
         border-right: 0;
         border-top: 0;
       }
@@ -377,7 +377,7 @@
       }
 
       .flow-arrow {
-        border-bottom: 1px solid #D9D9D9;
+        border-bottom: 1px solid var(--color-rule);
         border-left: 0;
         min-height: 44px;
       }

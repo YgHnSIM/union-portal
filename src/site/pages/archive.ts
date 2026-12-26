@@ -767,14 +767,9 @@ export function buildArchiveDetailPages(
     const idAttr = origId ? ` id="${escapeAttr(origId)}"` : '';
     const skipAutoToc = mainEl.attrs.find((a) => a.name === 'data-skip-auto-toc')?.value;
     const skipAutoTocAttr = skipAutoToc ? ` data-skip-auto-toc="${escapeAttr(skipAutoToc)}"` : '';
-    const usesLightWrapper =
-      inlineStyles.length > 0 || origClasses.includes('archive-container');
-    const articleClasses = usesLightWrapper
-      ? `${origClasses} print-light-surface`
-      : origClasses;
 
     const bodyHtml = `
-  <article class="${escapeAttr(articleClasses)}"${idAttr}${skipAutoTocAttr} data-document-category="${escapeAttr(CATEGORY_BY_ID.get(doc.category)?.label ?? doc.category)}">
+  <article class="${escapeAttr(origClasses)}"${idAttr}${skipAutoTocAttr} data-document-category="${escapeAttr(CATEGORY_BY_ID.get(doc.category)?.label ?? doc.category)}">
     ${mainInnerHtml}
     ${linkedLedgerHtml}
   </article>
